@@ -170,4 +170,35 @@ final class PhaseCDiscoveryAndPerfTests: XCTestCase {
         XCTAssertEqual(liveEvents.count, 1, "Cancelled discovery must not emit false finished event")
         XCTAssertEqual(liveStore.snapshot(for: .codex)?.sessions.first?.id, "s-1")
     }
+
+    // MARK: - Privacy Redaction on Safe Lifecycle Evidence
+
+    func testSafeDiscoveryEvidencePreservesLifecycleBulletsAndRedactsPathsAndSecrets() {
+        let mixedEvidence = [
+            "Surface: CLI",
+            "State: Waiting (awaiting user input)",
+            "Model: gemini-2.5-pro",
+            "Tokens: 1.2K tok (in: 1000, cached: 100, out: 100)",
+            "Orchestrated child CLIs: 2",
+            "Workspace: ~/Desktop/Projects/secret-repo",
+            "State: Failed (/Users/alice/repo/script.sh crashed)",
+            "Model: sk-1234567890abcdef",
+            "Activity from transcript tool_use: 'Bash (cat ~/.ssh/id_rsa)'",
+            "Branch: feature/private-client",
+            "Provider session token: session-uuid-123",
+            "State: Working\n/Users/alice/injected"
+        ]
+
+        let visible = LoomSettings.safeDiscoveryEvidence(mixedEvidence, hidePaths: true)
+        XCTAssertEqual(visible, [
+            "Surface: CLI",
+            "State: Waiting (awaiting user input)",
+            "Model: gemini-2.5-pro",
+            "Tokens: 1.2K tok (in: 1000, cached: 100, out: 100)",
+            "Orchestrated child CLIs: 2"
+        ])
+
+        // When privacy mode is off, all evidence lines remain visible
+        XCTAssertEqual(LoomSettings.safeDiscoveryEvidence(mixedEvidence, hidePaths: false), mixedEvidence)
+    }
 }

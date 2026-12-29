@@ -440,6 +440,13 @@ public struct MenuBarRootView: View {
                     )
                 }
             }
+            if !store.enabledSnapshots.isEmpty {
+                Divider().opacity(0.4)
+                AllProvidersDiagnosticsDisclosure(
+                    snapshots: store.enabledSnapshots,
+                    hideProjectPaths: settings?.hideProjectPaths ?? false
+                )
+            }
         } else if let selectedSnapshot = store.enabledSnapshots.first(where: { $0.id == resolvedSelectedProviderID }) {
             ProviderSectionView(
                 snapshot: selectedSnapshot,
@@ -958,6 +965,61 @@ public enum PathDisambiguationHelper {
         }
 
         return myParentURL.path
+    }
+}
+
+private struct AllProvidersDiagnosticsDisclosure: View {
+    let snapshots: [ProviderSnapshot]
+    let hideProjectPaths: Bool
+    @State private var isExpanded = false
+
+    private var hasAnyWarning: Bool {
+        snapshots.contains(where: { $0.hasWarning || $0.errorMessage != nil || $0.usageErrorMessage != nil })
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(snapshots) { snapshot in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            ProviderIconView(providerID: snapshot.providerID, size: 12)
+                            Text(snapshot.displayName)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        DiagnosticsDisclosureView(
+                            snapshot: snapshot,
+                            hideProjectPaths: hideProjectPaths,
+                            isExpanded: false
+                        )
+                    }
+                    if snapshot.id != snapshots.last?.id {
+                        Divider().opacity(0.4)
+                    }
+                }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "wrench.and.screwdriver")
+                    .font(.system(size: 11))
+                Text("Diagnostics")
+                    .font(.system(size: 12, weight: .medium))
+                if hasAnyWarning {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 6, height: 6)
+                }
+                Spacer(minLength: 0)
+                Text("\(snapshots.count) providers")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(.secondary)
+        }
+        .tint(.secondary)
     }
 }
 

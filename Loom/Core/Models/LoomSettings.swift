@@ -865,6 +865,43 @@ public final class LoomSettings {
         return fallback
     }
 
+    private nonisolated static let safeEvidencePrefixes = [
+        "Surface: ",
+        "State: ",
+        "Model: ",
+        "Tokens: ",
+        "Orchestrated child CLIs: "
+    ]
+
+    /// Filters discovery evidence for privacy mode (`hidePaths == true`).
+    /// Keeps only allowlisted lifecycle/state prefixes that contain no filesystem paths,
+    /// quotes, newlines, or secret-like tokens.
+    public nonisolated static func safeDiscoveryEvidence(_ evidence: [String], hidePaths: Bool) -> [String] {
+        guard hidePaths else { return evidence }
+        return evidence.filter { line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard safeEvidencePrefixes.contains(where: { trimmed.hasPrefix($0) }) else {
+                return false
+            }
+            guard !containsPath(trimmed) else { return false }
+            guard !trimmed.contains("\n"),
+                  !trimmed.contains("\r"),
+                  !trimmed.contains("\""),
+                  !trimmed.contains("'"),
+                  !trimmed.contains("`") else {
+                return false
+            }
+            let lower = trimmed.lowercased()
+            if lower.contains("sk-") || lower.contains("bearer ") ||
+               lower.contains("token=") || lower.contains("key=") ||
+               lower.contains("ghp_") || lower.contains("gho_") ||
+               lower.contains("command:") {
+                return false
+            }
+            return true
+        }
+    }
+
     public nonisolated static func safeCopiedMetadata(for session: AgentSession, hideProjectPaths: Bool) -> String {
         var lines: [String] = []
         lines.append("Provider: \(session.provider.displayName)")

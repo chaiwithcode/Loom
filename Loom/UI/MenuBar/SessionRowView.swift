@@ -284,20 +284,28 @@ public struct SessionRowView: View {
                         )
                     }
 
-                    if hideProjectPaths {
-                        Text("• Evidence details hidden by privacy setting")
+                    let visibleEvidence = LoomSettings.safeDiscoveryEvidence(
+                        session.discoveryEvidence,
+                        hidePaths: hideProjectPaths
+                    )
+                    let redactedCount = max(0, session.discoveryEvidence.count - visibleEvidence.count)
+
+                    ForEach(visibleEvidence, id: \.self) { ev in
+                        HStack(alignment: .top, spacing: 6) {
+                            Text("•")
+                                .foregroundStyle(.secondary)
+                            Text(ev)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.primary)
+                        }
+                    }
+
+                    if hideProjectPaths && redactedCount > 0 {
+                        Text(visibleEvidence.isEmpty
+                             ? "• Evidence details hidden by privacy setting"
+                             : "• \(redactedCount) additional evidence \(redactedCount == 1 ? "item" : "items") hidden by privacy setting")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(session.discoveryEvidence, id: \.self) { ev in
-                            HStack(alignment: .top, spacing: 6) {
-                                Text("•")
-                                    .foregroundStyle(.secondary)
-                                Text(ev)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.primary)
-                            }
-                        }
                     }
                 }
             }

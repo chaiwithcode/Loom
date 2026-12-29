@@ -74,16 +74,16 @@ Production quota threshold deduplication and window observations are persisted i
 
 To provide transparency and auditability, Loom maintains a bounded local history of queued, failed or suppressed notifications:
 
-- **Storage Location**: Persisted in `UserDefaults` via `SharedAppGroup.suiteName` under `loom.notificationHistory`.
-- **Bounded Retention**: Stored as a circular ring buffer capped at the last **100 events** to prevent unbounded disk growth.
-- **Stored Data Schema**:
+- **Storage Location**: Persisted in `UserDefaults` via `SharedAppGroup.appGroupIdentifier` under `com.loom.notificationHistory.v1`.
+- **Bounded Retention**: Stored as a circular ring buffer capped at **50 events** (`NotificationHistoryStore.defaultMaxCapacity = 50`).
+- **Persisted Metadata-Only Schema**: Only event metadata is written to disk—never notification copy, titles with project names, subtitles, bodies, or paths:
   - `id`: Unique UUID.
-  - `timestamp`: ISO 8601 creation date.
-  - `eventType`: `quota15`, `quota5`, `quotaReplenished`, `sessionWaiting`, `sessionFinished`, `sessionFailed`.
-  - `providerID`: `codex`, `claude`, or `antigravity`.
-  - `title`: Notification headline.
-  - `subtitle`: Redacted summary text.
-  - `delivered`: Boolean delivery status.
+  - `timestamp`: Event creation date.
+  - `title`: Fixed placeholder `"Notification"` on disk.
+  - `body`: Empty string `""` on disk.
+  - `provider`: `t3Code`, `codex`, `claude`, or `antigravity`.
+  - `eventType`: Event category string.
+  - `deliveredStatus`: `delivered`, `suppressed`, or `failed`.
 
 ### Strict Privacy Guarantees
 
@@ -91,28 +91,32 @@ To provide transparency and auditability, Loom maintains a bounded local history
 2. **Path Concealment (`hideProjectPaths`)**: When enabled:
    - File system paths (e.g. `/Users/deepak/Desktop/Projects/oss/Loom`) are masked in notification titles and bodies, showing only the sanitized repository name (e.g. `Loom`) or generic identifier.
    - Notification history entries sanitize all paths before writing to disk.
-3. **Deep Linking Without Exposure**: Clicking a notification opens Loom, activates the relevant provider tab, and highlights the corresponding session via internal session UUIDs without passing filesystem paths through system notification payloads.
+3. **Deep Linking Without Exposure**: Clicking a notification invokes `NotificationDeepLinkResolver` to route to the popover or AppKit windows (e.g., Settings) using internal provider/session identifiers without passing filesystem paths through system notification payloads.
 
 ---
 
 ## 3. Menu Bar Status Modes & Footprint
 
-To respect limited menu bar real estate—especially on notched MacBook displays—Loom provides three status modes in **Settings → General**:
+To respect limited menu bar real estate—especially on notched MacBook displays—Loom provides four `MenuBarStatusMode` options in **Settings → General**:
 
 ```text
-1. Icon Only (Default):
+1. Icon Only (iconOnly, Default):
    [ ⎇ ]
 
-2. Active Sessions Count:
+2. Active Sessions Count (activeSessionCount):
    [ ⎇  2 ]
 
-3. Lowest Quota Percentage:
+3. Needs Attention Count (needsAttentionCount):
+   [ ⎇  1 ]
+
+4. Lowest Quota Percentage (lowestQuota):
    [ ⎇  18% ]
 ```
 
-- **Icon Only**: Displays the canonical monochrome woven Loom glyph. Takes minimal width (~24pt).
-- **Active Sessions Count**: Displays the glyph alongside an integer count of currently executing agents (`working` or `starting`). If zero sessions are active, displays the glyph alone.
-- **Lowest Quota Percentage**: Displays the glyph alongside the lowest verified remaining quota across all monitored providers. Never displays `0%` for missing or unsupported quota data (such as Claude Code). Transitions to warning colors when crossing below 15%.
+- **Icon Only** (`iconOnly`): Displays the canonical monochrome woven Loom glyph.
+- **Active Sessions Count** (`activeSessionCount`): Displays the glyph alongside an integer count of currently executing agents (`working` or `starting`).
+- **Needs Attention Count** (`needsAttentionCount`): Displays the glyph alongside the count of sessions in `waiting` or `failed` states.
+- **Lowest Quota Percentage** (`lowestQuota`): Displays the glyph alongside the lowest verified remaining quota across monitored providers. Never displays `0%` for missing or unsupported quota data.
 - **Safety Invariant**: Status bar strings are strictly bounded in width and truncated safely if screen constraints require it.
 
 ---
@@ -146,10 +150,11 @@ Each session card exposes safe, non-destructive quick actions:
 
 Configured in **Settings → Storage**:
 
-- **Measured Directories**:
-  - **OpenAI Codex**: Measures `~/.codex/sessions`, `~/.codex/cache`, and `~/.codex/logs` (respects `CODEX_HOME` override).
-  - **Anthropic Claude Code**: Measures `~/.claude/state`, `~/.claude/transcripts`, and `~/.claude/config` (respects `CLAUDE_CONFIG_DIR` override).
-  - **Google Antigravity**: Measures `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-cli/mcp`, and associated state files (excludes unrelated Gemini data).
+- **Measured Directories** (`ProviderStorageLocations.local()`):
+  - **T3 Code**: `$T3CODE_HOME/worktrees` & `$T3CODE_HOME/userdata` (default `~/.t3`), `Library/Application Support/T3 Code`, `Library/Application Support/t3code`, `Library/Caches/T3 Code`.
+  - **OpenAI Codex**: `$CODEX_HOME` (default `~/.codex`), `Library/Application Support/Codex`, `Library/Application Support/com.openai.codex`, `Library/Caches/com.openai.codex`.
+  - **Anthropic Claude Code**: `$CLAUDE_CONFIG_DIR` (default `~/.claude`), `Library/Application Support/Claude/claude-code-sessions`, `Library/Application Support/Claude/local-agent-mode-sessions`.
+  - **Google Antigravity**: `~/.antigravity`, `~/.gemini/antigravity`, `~/.gemini/antigravity-cli`, `Library/Application Support/Antigravity`, `Library/Caches/Antigravity`, `Library/Caches/com.google.antigravity` (excludes unrelated Gemini data).
 - **Execution Safeguards**:
   - Scans off the main actor (`Task.detached` / background queue).
   - **Hard Bounds**: Execution is limited to a maximum of **5 seconds** and **100,000 entries** per provider root.
@@ -159,12 +164,13 @@ Configured in **Settings → Storage**:
 
 ---
 
-## 6. WidgetKit Integration
+## 6. WidgetKit Integration (`LoomWidget`)
 
-Loom provides three desktop and Notification Center widgets via `SharedAppGroup`:
+Loom provides desktop and Notification Center widgets via `SharedAppGroup` (`LoomWidgetExtension`):
 
 1. **Loom Quotas** (Small, Medium, Large): Displays remaining quota percentages, countdowns to reset timestamps, and granular model limits. Configurable via widget intent to focus on a specific provider or show all.
 2. **Loom Sessions** (Small, Medium): Glanceable count of active sessions and prominent alerts for sessions waiting for human input.
 3. **Loom Usage Overview** (Medium, Large): Multi-provider comparison with progress bars and reset countdowns.
 
-- **Data Invariants**: Widgets consume serialized snapshots from `LoomWidgetSnapshot`. Snapshots are written atomically upon store refresh. Saved timestamps use the original observation date, ensuring countdowns remain accurate even if Loom is idle.
+- **Overflow Budgets (`LoomWidgetSnapshot.selectProviders`)**: Constrained widget layouts prioritize enabled providers needing attention first, then active enabled providers, preserving relative order within each tier and explicitly reporting overflow count and attention state.
+- **Data Invariants**: Widgets consume serialized snapshots from `LoomWidgetSnapshot`. `SessionStore.publishWidgetSnapshot()` skips writes and `WidgetCenter.shared.reloadAllTimelines()` when semantic content (`hasSameContent(as:)`, ignoring `timestamp`) is unchanged. Saved quota windows retain original observation dates so countdowns remain accurate even when Loom is idle.

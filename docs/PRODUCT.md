@@ -133,24 +133,26 @@ Available via the expandable provider diagnostics card:
 - **Metrics Breakdown**: Displays total running processes detected, logical sessions grouped, and workspace resolution ratio (resolved workspaces vs total sessions).
 - **Error Isolation**: Clear distinction between process discovery errors and quota IPC failures. Stale usage snapshots are visibly badged without failing session tracking.
 
-### 6. Menu Bar Status Modes (v1.2)
+### 6. Menu Bar Status Modes
 
-Configurable in Settings (`General` tab) to optimize status bar footprint:
-- **Icon Only** (Default): Standard monochrome woven Loom mark (minimal footprint).
-- **Active Sessions Count**: Displays the glyph plus the total count of running/working agents (e.g. `⎇ 3`).
-- **Lowest Quota Percentage**: Displays the glyph plus the lowest verified remaining quota across enabled providers (e.g. `⎇ 12%`). Automatically color-shifts or badges when crossing critical thresholds.
+Configurable in Settings (`General` tab) to optimize status bar footprint across all 4 `MenuBarStatusMode` cases:
+- **Icon Only** (`iconOnly`, Default): Standard monochrome woven Loom mark (minimal footprint).
+- **Active Sessions Count** (`activeSessionCount`): Displays the glyph plus the total count of running/working agents.
+- **Needs Attention Count** (`needsAttentionCount`): Displays the glyph plus the count of sessions waiting for human input or failed.
+- **Lowest Quota Percentage** (`lowestQuota`): Displays the glyph plus the lowest verified remaining quota across enabled providers.
 
 ---
 
 ## Integration Status & Supported Providers
 
-All three production providers are registered and active in standard launch mode:
+All four production providers are registered and active in standard launch mode:
 
 | Provider | Process & Session Discovery | Quota & Rate Limit Inspection | Local Disk Footprint Scanning | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **OpenAI Codex** | Running CLI processes, process tree correlation, and Git workspace metadata. | Local app-server IPC protocol over standard input/output (`stdio`). | Caches, conversation sessions, and local logs in `~/.codex`. | Production |
-| **Anthropic Claude Code** | CLI process inspection, transcript inspection, and working directory resolution. | Not currently exposed by local CLI (truthfully badged as *Quota not supported*). | Config, state files, and transcripts in `~/.claude`. | Production |
-| **Google Antigravity** | Process tree tracking and local session/workspace state inspection. | Loopback HTTPS connection to discovered language server port using ephemeral token. | State database, artifacts, and logs in `~/.gemini/antigravity-cli`. | Production |
+| **T3 Code** | `server-runtime.json` (PID reuse checked), loopback HTTP shell with WAL-visible `statev2.sqlite` fallback, and child CLI attribution. | Not currently exposed locally (truthfully badged as *Usage unsupported*). | `~/.t3` (`T3CODE_HOME`), Desktop data & caches. | Production |
+| **OpenAI Codex** | Running CLI processes via `SharedProcessSnapshotCache`, process tree correlation, WAL-visible `state_*.sqlite`, and Git workspace metadata. | Local app-server IPC protocol over standard input/output (`stdio`). | `~/.codex` (`CODEX_HOME`), Desktop data & caches. | Production |
+| **Anthropic Claude Code** | CLI process inspection, libproc open-FD transcript inspection, and `WorkspaceKey` resolution. | Not currently exposed by local CLI (truthfully badged as *Usage unsupported*). | `~/.claude` (`CLAUDE_CONFIG_DIR`), Desktop & local agent sessions. | Production |
+| **Google Antigravity** | Single process snapshot (`agy`, `agy_*`, hub `language_server`), WAL-visible `conversation_summaries.db`, and T3 child exclusion. | Loopback HTTPS connection to discovered language server port using ephemeral token. | `~/.antigravity`, `~/.gemini/antigravity`, `~/.gemini/antigravity-cli`, Desktop data & caches. | Production |
 
 *Demo fixture modes (`--demo-mock`, `--demo-empty`, `--demo-failure`) are strictly opt-in via command-line flags and are visibly badged.*
 
@@ -158,31 +160,32 @@ All three production providers are registered and active in standard launch mode
 
 ## Settings & Controls
 
-Accessible via `⌘,`, the header gear icon, or the macOS Dock menu:
+Accessible via `⌘,`, the header gear icon, or the macOS Dock menu across **7 tabs**:
 
 1. **General Tab**:
-   - Menu Bar Status Mode (`Icon Only`, `Active Sessions`, `Lowest Quota`).
+   - Menu Bar Status Mode (`Icon Only`, `Active Sessions`, `Needs Attention`, `Lowest Quota`).
    - Dock Icon activation policy (Show in Dock alongside Menu Bar).
-   - Polling refresh intervals: fast liveness (~5–10s) and slow quota polling (30s, 60s, 2m, 5m; default 60s).
+   - Polling refresh intervals (30s, 60s, 2m, 5m; default 60s).
    - Sparkle software update feed and automatic update checks.
 2. **Providers Tab**:
-   - Individual enable/disable monitoring toggles for Codex, Claude Code, and Antigravity.
+   - Individual enable/disable monitoring toggles and ordering for T3 Code, Codex, Claude Code, and Antigravity.
    - Default provider tab selection upon app launch.
-3. **Notifications Tab (v1.1)**:
-   - Master notifications enable/disable toggle.
-   - Contextual system permission status indicator (`Authorized`, `Denied`, `Not Determined`) with direct link to macOS System Settings.
-   - Quota alerts toggle: 15% and 5% threshold warnings.
-   - Quota replenishment toggle: alerts upon verified window reset.
-   - Session transition alerts: separately toggleable for `Waiting for Input`, `Session Finished`, and `Session Failed`.
-   - Test Notification button for instant delivery verification.
-   - Notification History log: view recent alerts with timestamps, provider, event type, and delivery status.
-4. **Sessions & Retention Tab**:
+3. **Sessions Tab**:
    - Toggle inclusion of recent/finished sessions.
    - Configurable expiration window for completed sessions (`Never`, `1 hour`, `24 hours`, `7 days`).
+4. **Notifications Tab**:
+   - Master notifications enable/disable toggle (resets shared transition detector when disabled).
+   - Contextual system permission status indicator (`Authorized`, `Denied`, `Not Determined`) with direct link to macOS System Settings.
+   - Quota alerts toggle: 15% and 5% threshold warnings and verified replenishment alerts.
+   - Session transition alerts: separately toggleable for `Waiting for Input`, `Session Finished` (with `minimumWorkingDuration`), and `Session Failed`.
+   - Test Notification button (`#if DEBUG` builds only).
+   - Notification History log: view recent metadata-only records (capped at 50 entries).
 5. **Storage Tab**:
    - On-demand scanning of local agent storage footprints with drill-down into directories and direct Finder reveal.
 6. **Privacy Tab**:
-   - **Hide Project Paths**: Masks filesystem paths and evidence in the UI, inspectors, tooltips, and system notifications while preserving Finder actions.
+   - **Hide Project Paths**: Masks filesystem paths, branches, summaries, and path-bearing evidence in UI, tooltips, copied metadata, and notifications while preserving safe allowlisted lifecycle bullets (`Surface:`, `State:`, `Model:`, `Tokens:`, `Orchestrated child CLIs:`).
+7. **About Tab**:
+   - App version, repository/license links, and Sparkle update trigger.
 
 ---
 
