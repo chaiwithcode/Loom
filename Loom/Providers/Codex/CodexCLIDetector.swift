@@ -339,7 +339,7 @@ public final class CodexCLIDetector: Sendable {
     }
 
     private static func normalizePath(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
+        WorkspaceKey.normalize(path, excludingHome: false) ?? URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
     // MARK: - Compatibility Methods (for Existing Tests)

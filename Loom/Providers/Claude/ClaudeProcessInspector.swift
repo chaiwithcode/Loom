@@ -38,17 +38,20 @@ public protocol ClaudeProcessDiscovering: Sendable {
 
 public final class DefaultClaudeProcessDiscoverer: ClaudeProcessDiscovering, Sendable {
     private let executor: any ProcessExecuting
+    private let snapshotCache: any ProcessSnapshotProviding
     private let psPath: String
     private let lsofPath: String
     private let fileSystem: any FileSystemInspecting
 
     public init(
         executor: any ProcessExecuting = DefaultProcessExecutor(),
+        snapshotCache: any ProcessSnapshotProviding = SharedProcessSnapshotCache.shared,
         fileSystem: any FileSystemInspecting = DefaultFileSystemInspector(),
         psPath: String = "/bin/ps",
         lsofPath: String = "/usr/sbin/lsof"
     ) {
         self.executor = executor
+        self.snapshotCache = snapshotCache
         self.fileSystem = fileSystem
         self.psPath = psPath
         self.lsofPath = lsofPath
@@ -73,27 +76,40 @@ public final class DefaultClaudeProcessDiscoverer: ClaudeProcessDiscovering, Sen
     }
 
     public func discoverProcesses() async throws -> (processes: [AgentProcess], processTree: ProcessTree) {
-        let psOutput = try await executor.execute(
-            executablePath: psPath,
-            arguments: ["-ax", "-o", "pid=,ppid=,lstart=,command="]
-        )
+        let useSharedSnapshot = (executor is DefaultProcessExecutor) && psPath == "/bin/ps"
+        let snapshot: ProcessTableSnapshot
+        if useSharedSnapshot {
+            snapshot = try await snapshotCache.snapshot()
+        } else {
+            let psOutput = try await executor.execute(
+                executablePath: psPath,
+                arguments: ["-ax", "-o", "pid=,ppid=,lstart=,command="]
+            )
+            snapshot = ProcessTableSnapshot.from(psOutput: psOutput)
+        }
 
-        let nodes = ProcessTree.parsePsOutput(psOutput)
-        let tree = ProcessTree(nodes: nodes)
-
+        let tree = snapshot.tree
         var matchedProcesses: [AgentProcess] = []
 
-        for node in nodes {
+        for node in snapshot.nodes {
             guard ClaudeParser.isClaudeCommand(node.command) else {
                 continue
             }
 
-            var cwd: URL? = nil
-            if let lsofOutput = try? await executor.execute(
-                executablePath: lsofPath,
-                arguments: ["-a", "-p", "\(node.pid)", "-d", "cwd", "-Fn"]
-            ) {
-                cwd = ClaudeParser.parseLsofCwdOutput(lsofOutput)
+            var cwd: URL? = snapshot.monitoredProcesses[node.pid]?.cwd.flatMap {
+                WorkspaceKey.normalize($0, excludingHome: false).map { URL(fileURLWithPath: $0) }
+            }
+            if cwd == nil && !useSharedSnapshot {
+                if let lsofOutput = try? await executor.execute(
+                    executablePath: lsofPath,
+                    arguments: ["-a", "-p", "\(node.pid)", "-d", "cwd", "-Fn"]
+                ) {
+                    cwd = ClaudeParser.parseLsofCwdOutput(lsofOutput)
+                }
+            } else if cwd == nil {
+                cwd = ProcessTreeScanner.resolveCWD(for: node.pid).flatMap {
+                    WorkspaceKey.normalize($0, excludingHome: false).map { URL(fileURLWithPath: $0) }
+                }
             }
 
             let hostApp = tree.resolveHostApp(for: node.pid)

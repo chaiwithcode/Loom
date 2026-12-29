@@ -97,17 +97,7 @@ public final class T3CodeProvider: AgentProvider, Sendable {
     }
 
     private static func normalizedWorkspacePath(_ path: String?) -> String? {
-        guard let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty,
-              trimmed != "/" else {
-            return nil
-        }
-        let normalized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
-        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
-        guard normalized != "/" && normalized != homePath else {
-            return nil
-        }
-        return normalized
+        WorkspaceKey.normalize(path, excludingHome: true)
     }
 
     private static func isProviderCompatible(threadProviderHint: String?, childProvider: AgentProviderKind) -> Bool {

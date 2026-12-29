@@ -411,9 +411,13 @@ public final class DefaultWorkspaceResolver: WorkspaceResolving, Sendable {
                         let nextChar = command[after]
                         if nextChar == "=" {
                             let valueSubstring = command[command.index(after: after)...]
-                            let pathToken = extractFirstArgument(from: String(valueSubstring))
-                            if let url = resolveWorkspaceURL(from: pathToken) {
-                                return url
+                            if let firstChar = valueSubstring.first, firstChar.isWhitespace {
+                                // Empty `flag= --other` must not consume the next token
+                            } else {
+                                let pathToken = extractFirstArgument(from: String(valueSubstring))
+                                if let url = resolveWorkspaceURL(from: pathToken) {
+                                    return url
+                                }
                             }
                         } else if nextChar.isWhitespace {
                             let valueSubstring = command[after...]
@@ -454,40 +458,23 @@ public final class DefaultWorkspaceResolver: WorkspaceResolving, Sendable {
     }
 
     private func resolveWorkspaceURL(from pathToken: String) -> URL? {
-        let trimmed = pathToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty && trimmed != "/" else { return nil }
-
-        if trimmed.hasPrefix("~") {
-            let expanded = (trimmed as NSString).expandingTildeInPath
-            if expanded != "/" && (expanded as NSString).isAbsolutePath {
-                return URL(fileURLWithPath: expanded).standardizedFileURL
-            }
-            return nil
-        }
-
-        if trimmed.hasPrefix("/") {
-            return URL(fileURLWithPath: trimmed).standardizedFileURL
-        }
-
-        return nil
+        WorkspaceKey.normalize(pathToken, excludingHome: false).map { URL(fileURLWithPath: $0) }
     }
 
     private func extractFirstArgument(from string: String) -> String {
         let trimmed = string.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return "" }
 
-        if trimmed.hasPrefix("\"") {
+        if trimmed.hasPrefix("\"") || trimmed.hasPrefix("'") {
+            let quote = trimmed.first!
             let withoutLeading = trimmed.dropFirst()
-            if let endQuote = withoutLeading.firstIndex(of: "\"") {
-                return String(withoutLeading[..<endQuote])
+            guard let endQuote = withoutLeading.firstIndex(of: quote) else {
+                return ""
             }
-        } else if trimmed.hasPrefix("'") {
-            let withoutLeading = trimmed.dropFirst()
-            if let endQuote = withoutLeading.firstIndex(of: "'") {
-                return String(withoutLeading[..<endQuote])
-            }
+            return String(withoutLeading[..<endQuote])
         }
 
-        return trimmed.components(separatedBy: .whitespaces).first ?? ""
+        let token = trimmed.components(separatedBy: .whitespaces).first ?? ""
+        return token.hasPrefix("-") ? "" : token
     }
 }

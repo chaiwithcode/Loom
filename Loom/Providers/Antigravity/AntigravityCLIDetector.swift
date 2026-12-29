@@ -371,8 +371,7 @@ public final class AntigravityCLIDetector: Sendable {
     }
 
     private static func normalizePath(_ path: String?) -> String? {
-        guard let path, !path.isEmpty else { return nil }
-        return URL(fileURLWithPath: path).standardizedFileURL.path
+        WorkspaceKey.normalize(path, excludingHome: false)
     }
 
     public func parseTailStep(from snapshot: JSONLSnapshot) -> AntigravityStepLine? {

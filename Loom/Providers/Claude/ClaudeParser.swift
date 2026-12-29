@@ -263,13 +263,9 @@ public struct ClaudeParser: Sendable {
         return nil
     }
 
-    public static func parseLsofOpenTranscripts(_ lsofOutput: String) -> [URL] {
+    public static func filterClaudeTranscriptPaths(_ paths: [String]) -> [URL] {
         var results: [URL] = []
-        let lines = lsofOutput.components(separatedBy: .newlines)
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("n") else { continue }
-            let path = String(trimmed.dropFirst())
+        for path in paths {
             guard path.hasSuffix(".jsonl") else { continue }
             let url = URL(fileURLWithPath: path)
             let components = url.pathComponents.map { $0.lowercased() }
@@ -280,6 +276,15 @@ public struct ClaudeParser: Sendable {
             }
         }
         return results
+    }
+
+    public static func parseLsofOpenTranscripts(_ lsofOutput: String) -> [URL] {
+        let paths = lsofOutput.components(separatedBy: .newlines).compactMap { line -> String? in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("n") else { return nil }
+            return String(trimmed.dropFirst())
+        }
+        return filterClaudeTranscriptPaths(paths)
     }
 
     public static func correlateTranscript(

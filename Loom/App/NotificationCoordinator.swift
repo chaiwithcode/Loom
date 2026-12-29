@@ -131,7 +131,13 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
 
     public func connect(to store: SessionStore) {
         self.store = store
-        startObservingStore(store)
+        // Wire single-owner event delivery directly from SessionStore (no duplicate detector/evaluator loop).
+        store.onMonitoringEvent = { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleMonitoringEvent(event)
+            }
+        }
+        startGitHubStarReminderObserver(store)
     }
 
     public func setupCategories() {
@@ -447,21 +453,25 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
         self.policy = NotificationPolicy(config: config)
     }
 
-    private func startObservingStore(_ store: SessionStore) {
+    private func startGitHubStarReminderObserver(_ store: SessionStore) {
         observationTask?.cancel()
+        guard let settings, !settings.hasSentGitHubStarNotification else { return }
         observationTask = Task { @MainActor [weak self, weak store] in
             while !Task.isCancelled {
                 guard let self, let store else { break }
+                guard let settings = self.settings, !settings.hasSentGitHubStarNotification else { break }
                 await withCheckedContinuation { continuation in
                     withObservationTracking {
-                        _ = store.lastRefreshedAt
-                        _ = store.providerSnapshots
+                        _ = store.enabledSnapshots
                     } onChange: {
                         continuation.resume()
                     }
                 }
                 guard !Task.isCancelled else { break }
-                self.processStoreUpdate()
+                self.checkAndScheduleGitHubStarReminder()
+                if self.settings?.hasSentGitHubStarNotification == true {
+                    break
+                }
             }
         }
     }

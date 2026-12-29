@@ -38,10 +38,18 @@ public struct ProcessTree: Sendable {
     public init(nodes: [ProcessNode]) {
         var byPID: [pid_t: ProcessNode] = [:]
         var children: [pid_t: [pid_t]] = [:]
+        var seenChildren: [pid_t: Set<pid_t>] = [:]
 
         for node in nodes {
+            if let existing = byPID[node.pid],
+               let oldPPID = existing.parentPID,
+               oldPPID != node.parentPID {
+                children[oldPPID]?.removeAll { $0 == node.pid }
+                seenChildren[oldPPID]?.remove(node.pid)
+            }
             byPID[node.pid] = node
-            if let ppid = node.parentPID {
+            if let ppid = node.parentPID,
+               seenChildren[ppid, default: []].insert(node.pid).inserted {
                 children[ppid, default: []].append(node.pid)
             }
         }
@@ -66,12 +74,13 @@ public struct ProcessTree: Sendable {
     public func descendants(of pid: pid_t) -> [ProcessNode] {
         var results: [ProcessNode] = []
         var queue = children(of: pid)
+        var head = 0
         var visited: Set<pid_t> = [pid]
 
-        while !queue.isEmpty {
-            let next = queue.removeFirst()
-            guard !visited.contains(next.pid) else { continue }
-            visited.insert(next.pid)
+        while head < queue.count {
+            let next = queue[head]
+            head += 1
+            guard visited.insert(next.pid).inserted else { continue }
             results.append(next)
             queue.append(contentsOf: children(of: next.pid))
         }
@@ -114,7 +123,8 @@ public struct ProcessTree: Sendable {
                 cmd.contains("code-insiders") {
                 return .vsCode
             }
-            if exec.contains("cursor.app") || cmd.contains("cursor") {
+            if exec.contains("cursor.app") || cmd.contains("contents/macos/cursor") ||
+                URL(fileURLWithPath: ancestor.executable).lastPathComponent.lowercased() == "cursor" {
                 return .cursor
             }
             if exec.contains("xcode.app") || exec.contains("xcodebuild") {
@@ -160,8 +170,11 @@ public struct ProcessTree: Sendable {
                         let nextChar = command[after]
                         if nextChar == "=" {
                             let valueSubstring = command[command.index(after: after)...]
-                            let token = extractToken(from: String(valueSubstring))
-                            if !token.isEmpty { return token }
+                            // Empty value after `=` (e.g. `--session-id= --model gpt-5`) must never consume the next token.
+                            if let firstChar = valueSubstring.first, !firstChar.isWhitespace {
+                                let token = extractToken(from: String(valueSubstring))
+                                if !token.isEmpty { return token }
+                            }
                         } else if nextChar.isWhitespace {
                             let valueSubstring = command[after...]
                             let token = extractToken(from: String(valueSubstring))
@@ -182,18 +195,29 @@ public struct ProcessTree: Sendable {
     }
 
     private static func extractToken(from string: String) -> String {
-        let trimmed = string.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return "" }
-
-        if trimmed.hasPrefix("\"") || trimmed.hasPrefix("'") {
-            let quote = trimmed.first!
-            let withoutLeading = trimmed.dropFirst()
-            if let endQuote = withoutLeading.firstIndex(of: quote) {
+        guard !string.isEmpty else { return "" }
+        // Empty `=` followed by whitespace (e.g. `--session-id= --model gpt-5`) must NOT consume the next flag.
+        if let firstChar = string.first, firstChar.isWhitespace {
+            let trimmed = string.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("-") else { return "" }
+            if trimmed.hasPrefix("\"") || trimmed.hasPrefix("'") {
+                let quote = trimmed.first!
+                let withoutLeading = trimmed.dropFirst()
+                guard let endQuote = withoutLeading.firstIndex(of: quote) else { return "" }
                 return String(withoutLeading[..<endQuote])
             }
+            return trimmed.components(separatedBy: .whitespaces).first ?? ""
         }
 
-        return trimmed.components(separatedBy: .whitespaces).first ?? ""
+        if string.hasPrefix("\"") || string.hasPrefix("'") {
+            let quote = string.first!
+            let withoutLeading = string.dropFirst()
+            guard let endQuote = withoutLeading.firstIndex(of: quote) else { return "" }
+            return String(withoutLeading[..<endQuote])
+        }
+
+        let token = string.components(separatedBy: .whitespaces).first ?? ""
+        return token.hasPrefix("-") ? "" : token
     }
 
     // MARK: - Parsing ps Output
@@ -301,12 +325,22 @@ public struct ProcessTree: Sendable {
 
     private static func extractExecutable(from command: String) -> String {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
         if trimmed.hasPrefix("\"") || trimmed.hasPrefix("'") {
             let quote = trimmed.first!
             let withoutQuote = trimmed.dropFirst()
             if let closingIndex = withoutQuote.firstIndex(of: quote) {
                 return String(withoutQuote[..<closingIndex])
             }
+            return ""
+        }
+        // Preserve unquoted macOS .app bundle paths containing spaces (e.g. "/Applications/T3 Code.app/Contents/MacOS/T3 Code --flag")
+        if let macOSRange = trimmed.range(of: "Contents/MacOS/", options: .backwards) {
+            let afterMacOS = trimmed[macOSRange.upperBound...]
+            if let flagRange = afterMacOS.range(of: " -") {
+                return String(trimmed[..<flagRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+            return trimmed
         }
         return trimmed.components(separatedBy: .whitespaces).first ?? trimmed
     }

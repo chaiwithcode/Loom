@@ -117,8 +117,9 @@ public struct ProjectGroup: Identifiable, Equatable, Sendable {
         var nilPathGroups: [ProjectGroup] = []
 
         for session in sessions {
-            if let path = session.projectPath {
-                let normalizedPath = path.standardizedFileURL.path
+            if let path = session.projectPath,
+               let normalizedPath = WorkspaceKey.normalize(url: path, excludingHome: false) {
+                let normalizedURL = URL(fileURLWithPath: normalizedPath)
                 let key = "path:\(normalizedPath)"
                 if var existing = groupsByPath[key] {
                     existing.sessions.append(session)
@@ -128,9 +129,9 @@ public struct ProjectGroup: Identifiable, Equatable, Sendable {
                     }
                     groupsByPath[key] = existing
                 } else {
-                    let rawName = session.projectName ?? path.lastPathComponent
+                    let rawName = session.projectName ?? normalizedURL.lastPathComponent
                     let finalName = rawName.isEmpty ? "Untitled Project" : rawName
-                    groupsByPath[key] = (name: finalName, path: path.standardizedFileURL, sessions: [session])
+                    groupsByPath[key] = (name: finalName, path: normalizedURL, sessions: [session])
                     pathGroupOrder.append(key)
                 }
             } else {
@@ -769,16 +770,18 @@ public final class SessionStore {
                 self.settings?.recordDiscoveredSessions(current.map(\.id))
             }
 
-            let observedNow = nowProvider()
-            // Evaluate state transitions and route to onMonitoringEvent hook
-            let events = self.transitionDetector.detectTransitions(
-                currentSessions: current,
-                failedProviders: failedProviders,
-                cancelledProviders: cancelledProviders,
-                observedAt: observedNow
-            )
-            for event in events {
-                self.onMonitoringEvent?(event)
+            if !self.fixture.isDemo {
+                let observedNow = nowProvider()
+                // Evaluate state transitions once and route to onMonitoringEvent hook
+                let events = self.transitionDetector.detectTransitions(
+                    currentSessions: current,
+                    failedProviders: failedProviders,
+                    cancelledProviders: cancelledProviders,
+                    observedAt: observedNow
+                )
+                for event in events {
+                    self.onMonitoringEvent?(event)
+                }
             }
         }
 
@@ -1020,9 +1023,11 @@ public final class SessionStore {
             snapshot.usage = newUsage.withObservedPacing(comparedTo: snapshot.usage)
             snapshot.usageErrorMessage = nil
 
-            let events = quotaEvaluator.evaluate(snapshot: newUsage)
-            for event in events {
-                onMonitoringEvent?(event)
+            if !fixture.isDemo {
+                let events = quotaEvaluator.evaluate(snapshot: newUsage)
+                for event in events {
+                    onMonitoringEvent?(event)
+                }
             }
         } else if let prevUsage = snapshot.usage {
             let reason = result.usageError ?? "Usage data unavailable"

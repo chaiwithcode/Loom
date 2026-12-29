@@ -20,7 +20,7 @@ public actor SharedCLIDiscoveryCache {
         public let antigravityStatuses: [AgentSessionStatus]
     }
 
-    private let scanner = ProcessTreeScanner()
+    private let snapshotCache: any ProcessSnapshotProviding
     private let t3Detector = T3CodeDetector()
     private let codexDetector = CodexCLIDetector()
     private let claudeDetector = ClaudeCodeDetector()
@@ -30,7 +30,9 @@ public actor SharedCLIDiscoveryCache {
     private var inFlightTask: Task<Snapshot, Never>?
     private let cacheTTL: TimeInterval = 1.5
 
-    public init() {}
+    public init(snapshotCache: any ProcessSnapshotProviding = SharedProcessSnapshotCache.shared) {
+        self.snapshotCache = snapshotCache
+    }
 
     public func snapshot(forceRefresh: Bool = false) async -> Snapshot {
         if !forceRefresh,
@@ -43,8 +45,8 @@ public actor SharedCLIDiscoveryCache {
             return await existingTask.value
         }
 
-        let task = Task<Snapshot, Never> { [scanner, t3Detector, codexDetector, claudeDetector, agyDetector] in
-            let table = scanner.scanProcessTable()
+        let task = Task<Snapshot, Never> { [snapshotCache, t3Detector, codexDetector, claudeDetector, agyDetector] in
+            let table = (try? await snapshotCache.snapshot(forceRefresh: forceRefresh).monitoredProcesses) ?? [:]
             let t3Result = await t3Detector.detect(processTable: table)
             let rootT3PIDs = t3Result.rootT3PIDs
 
@@ -266,15 +268,7 @@ public actor SharedCLIDiscoveryCache {
     }
 
     private static func normalizedWorkspacePath(_ path: String?) -> String? {
-        guard let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
-            return nil
-        }
-        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
-        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
-        guard normalized != "/" && normalized != homePath else {
-            return nil
-        }
-        return normalized
+        WorkspaceKey.normalize(path, excludingHome: true)
     }
 
     private static func hasStartTimeConflict(session: AgentSession, status: AgentSessionStatus) -> Bool {

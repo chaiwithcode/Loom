@@ -10,6 +10,18 @@ import Foundation
 
 public enum JSONLProviderParsers {
 
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    private static let isoStandardFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
     // MARK: - 1. Codex CLI Rollout Parser (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl)
 
     private struct CodexRolloutEnvelope: Decodable {
@@ -70,11 +82,15 @@ public enum JSONLProviderParsers {
         let decoder = JSONDecoder()
         var parsed = CodexParsedTranscript()
 
-        // 1. Parse head lines for `session_meta`
+        // 1. Parse head lines for `session_meta` (only session_meta defines sessionID)
         for line in snapshot.headLines {
             guard let env = try? decoder.decode(CodexRolloutEnvelope.self, from: line) else { continue }
-            if env.type == "session_meta" || env.type == "turn_context" {
+            if env.type == "session_meta" {
                 if let id = env.payload?.id { parsed.sessionID = id }
+                if let cwd = env.payload?.cwd { parsed.cwd = cwd }
+                if let model = env.payload?.model { parsed.model = model }
+                if let mode = env.payload?.approval_mode { parsed.approvalMode = mode }
+            } else if env.type == "turn_context" {
                 if let cwd = env.payload?.cwd { parsed.cwd = cwd }
                 if let model = env.payload?.model { parsed.model = model }
                 if let mode = env.payload?.approval_mode { parsed.approvalMode = mode }
@@ -160,7 +176,7 @@ public enum JSONLProviderParsers {
         }
     }
 
-    public static func parseClaude(snapshot: JSONLSnapshot) -> ClaudeParsedTranscript {
+    public static func parseClaude(snapshot: JSONLSnapshot, tailByteLimit: UInt64 = 65536) -> ClaudeParsedTranscript {
         let decoder = JSONDecoder()
         var sessionID: String?
         var cwd: String?
@@ -169,10 +185,16 @@ public enum JSONLProviderParsers {
         var lastRecordType: String?
         var lastStopReason: String?
 
-        // Deduplicate usage by message.id (preserving latest entry per message.id)
+        // Deduplicate usage by message.id (preserving latest entry per message.id),
+        // and accumulate anonymous usage entries when message.id is nil.
         var usageByMessageID: [String: ClaudeUsage] = [:]
+        var anonymousInput = 0
+        var anonymousCached = 0
+        var anonymousOutput = 0
 
-        let allLines = snapshot.headLines + snapshot.tailLines
+        let allLines = snapshot.fileSize <= tailByteLimit
+            ? snapshot.tailLines
+            : (snapshot.headLines + snapshot.tailLines)
         for line in allLines {
             guard let record = try? decoder.decode(ClaudeTranscriptLine.self, from: line) else { continue }
 
@@ -185,15 +207,21 @@ public enum JSONLProviderParsers {
                 if let mdl = msg.model { model = mdl }
                 lastStopReason = msg.stop_reason
 
-                if let msgID = msg.id, let usage = msg.usage {
-                    usageByMessageID[msgID] = usage
+                if let usage = msg.usage {
+                    if let msgID = msg.id, !msgID.isEmpty {
+                        usageByMessageID[msgID] = usage
+                    } else {
+                        anonymousInput += (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
+                        anonymousCached += (usage.cache_read_input_tokens ?? 0)
+                        anonymousOutput += (usage.output_tokens ?? 0)
+                    }
                 }
             }
         }
 
-        var totalInput = 0
-        var totalCached = 0
-        var totalOutput = 0
+        var totalInput = anonymousInput
+        var totalCached = anonymousCached
+        var totalOutput = anonymousOutput
 
         for usage in usageByMessageID.values {
             totalInput += (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
@@ -276,11 +304,6 @@ public enum JSONLProviderParsers {
 
         var seenStepIndices = Set<Int>()
 
-        let isoFractional = ISO8601DateFormatter()
-        isoFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let isoStandard = ISO8601DateFormatter()
-        isoStandard.formatOptions = [.withInternetDateTime]
-
         let allLines = snapshot.fileSize <= 65536 ? snapshot.tailLines : (snapshot.headLines + snapshot.tailLines)
         for line in allLines {
             guard let step = try? decoder.decode(AntigravityTranscriptStep.self, from: line) else { continue }
@@ -295,7 +318,7 @@ public enum JSONLProviderParsers {
 
             if let calls = step.tool_calls {
                 lastToolNames = calls.compactMap { $0.name }
-            } else if step.type == "PLANNER_RESPONSE" {
+            } else {
                 lastToolNames = []
             }
 
@@ -308,7 +331,7 @@ public enum JSONLProviderParsers {
             }
 
             if let createdAtStr = step.created_at {
-                if let date = isoFractional.date(from: createdAtStr) ?? isoStandard.date(from: createdAtStr) {
+                if let date = isoFractionalFormatter.date(from: createdAtStr) ?? isoStandardFormatter.date(from: createdAtStr) {
                     lastCreatedAt = date
                 }
             }
@@ -347,10 +370,11 @@ public enum JSONLProviderParsers {
                 if !modelPart.isEmpty { return modelPart }
             }
         }
-        if let range = content.range(of: "as (gemini-[a-zA-Z0-9.-]+)", options: .regularExpression) {
+        if let range = content.range(of: "as (gemini-[a-zA-Z0-9._-]+)", options: .regularExpression) {
             let matched = String(content[range])
             if let asRange = matched.range(of: "as ") {
-                let modelPart = String(matched[asRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let modelPart = String(matched[asRange.upperBound...])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: ".,` \t\r\n"))
                 if !modelPart.isEmpty { return modelPart }
             }
         }

@@ -63,14 +63,22 @@ public final class DefaultClaudeTranscriptInspector: ClaudeTranscriptInspecting,
     }
 
     public func findOpenTranscripts(for pid: pid_t) async -> [ClaudeTranscriptInfo] {
-        guard let lsofOutput = try? await executor.execute(
-            executablePath: lsofPath,
-            arguments: ["-a", "-p", "\(pid)", "-Fn"]
-        ) else {
-            return []
+        let openURLs: [URL]
+        if (executor is DefaultProcessExecutor) && lsofPath == "/usr/sbin/lsof" {
+            let paths = await Task.detached {
+                ProcessTreeScanner.openFilePaths(for: pid)
+            }.value
+            openURLs = ClaudeParser.filterClaudeTranscriptPaths(paths)
+        } else {
+            guard let lsofOutput = try? await executor.execute(
+                executablePath: lsofPath,
+                arguments: ["-a", "-p", "\(pid)", "-Fn"]
+            ) else {
+                return []
+            }
+            openURLs = ClaudeParser.parseLsofOpenTranscripts(lsofOutput)
         }
 
-        let openURLs = ClaudeParser.parseLsofOpenTranscripts(lsofOutput)
         var results: [ClaudeTranscriptInfo] = []
         for url in openURLs {
             if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
