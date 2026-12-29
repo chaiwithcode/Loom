@@ -24,8 +24,17 @@ public final class T3CodeProvider: AgentProvider, Sendable {
             diagnostics
         }
 
-        func reconcileSessions(newSessions: [AgentSession], now: Date) async -> [AgentSession] {
-            await reconciler.reconcile(newSessions: newSessions, now: now, providerTerminationReason: "T3 Code stopped")
+        func reconcileSessions(
+            newSessions: [AgentSession],
+            now: Date,
+            providerError: String? = nil
+        ) async -> [AgentSession] {
+            await reconciler.reconcile(
+                newSessions: newSessions,
+                now: now,
+                providerTerminationReason: "T3 Code stopped",
+                providerError: providerError
+            )
         }
     }
 
@@ -65,30 +74,86 @@ public final class T3CodeProvider: AgentProvider, Sendable {
                 .filter { $0.surface == .t3Orchestrated && $0.state != .inactive }
         }
 
-        let activeT3Sessions = t3Result.sessions.filter { $0.state != .inactive }
         let duration = Date().timeIntervalSince(startTime)
+        return await buildSessions(
+            t3Result: t3Result,
+            orchestratedChildren: allOrchestratedChildren,
+            duration: duration
+        )
+    }
+
+    private static func normalizedWorkspacePath(_ path: String?) -> String? {
+        guard let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != "/" else {
+            return nil
+        }
+        return URL(fileURLWithPath: trimmed).standardizedFileURL.path
+    }
+
+    private static func normalizedChildSessionID(_ rawID: String) -> String {
+        rawID.hasPrefix("t3-child-") ? rawID : "t3-child-\(rawID)"
+    }
+
+    func buildSessions(
+        t3Result: T3CodeDetector.DetectionResult,
+        orchestratedChildren: [AgentSessionStatus],
+        duration: TimeInterval
+    ) async -> [AgentSession] {
+        let activeT3Sessions = t3Result.sessions.filter {
+            $0.state == .working || $0.state == .awaitingApproval
+        }
+        let liveChildren = orchestratedChildren.filter {
+            $0.surface == .t3Orchestrated && $0.state != .inactive
+        }
+
+        // Index normalized workspace paths to forbid fan-out on ambiguous matches
+        var threadIndicesByWorkspace: [String: [Int]] = [:]
+        for (index, session) in activeT3Sessions.enumerated() {
+            if let ws = Self.normalizedWorkspacePath(session.workspacePath) {
+                threadIndicesByWorkspace[ws, default: []].append(index)
+            }
+        }
+
+        // Match each orchestrated child to at most one active thread by unique workspace
+        var matchedChildrenByThread: [Int: [AgentSessionStatus]] = [:]
+        var standaloneChildren: [AgentSessionStatus] = []
+
+        for child in liveChildren {
+            if let childWorkspace = Self.normalizedWorkspacePath(child.workspacePath),
+               let wsMatches = threadIndicesByWorkspace[childWorkspace],
+               wsMatches.count == 1 {
+                matchedChildrenByThread[wsMatches[0], default: []].append(child)
+                continue
+            }
+
+            // Require an actual live process PID to surface an unmatched standalone child
+            if child.pid != nil {
+                standaloneChildren.append(child)
+            }
+        }
+
+        let liveChildProcessCount = matchedChildrenByThread.values.reduce(0) { count, children in
+            count + children.filter { $0.pid != nil }.count
+        } + standaloneChildren.count
+
+        var mappedSessions: [AgentSession] = []
+        let totalLogicalSessions = activeT3Sessions.count + standaloneChildren.count
+        let resolvedWorkspaces = activeT3Sessions.filter { Self.normalizedWorkspacePath($0.workspacePath) != nil }.count
+            + standaloneChildren.filter { Self.normalizedWorkspacePath($0.workspacePath) != nil }.count
 
         let diagnostics = ProviderDiscoveryDiagnostics(
-            processesDetected: t3Result.rootT3PIDs.count + allOrchestratedChildren.count,
-            logicalSessions: activeT3Sessions.count,
-            workspacesResolved: activeT3Sessions.filter { $0.workspacePath != nil }.count,
-            metadataStatus: .available,
-            metadataError: nil,
+            processesDetected: t3Result.rootT3PIDs.count + liveChildProcessCount,
+            logicalSessions: totalLogicalSessions,
+            workspacesResolved: resolvedWorkspaces,
+            metadataStatus: t3Result.metadataStatus,
+            metadataError: t3Result.metadataError,
             discoveryDuration: duration
         )
         await storage.updateDiagnostics(diagnostics)
 
-        let mappedSessions: [AgentSession] = activeT3Sessions.map { t3Session in
-            let matchingChildren = allOrchestratedChildren.filter { child in
-                if let ws1 = t3Session.workspacePath, let ws2 = child.workspacePath,
-                   URL(fileURLWithPath: ws1).standardizedFileURL.path == URL(fileURLWithPath: ws2).standardizedFileURL.path {
-                    return true
-                }
-                if let t3PID = t3Session.pid, let parentPID = child.parentT3PID, t3PID == parentPID {
-                    return true
-                }
-                return activeT3Sessions.count == 1
-            }
+        for (index, t3Session) in activeT3Sessions.enumerated() {
+            let matchingChildren = matchedChildrenByThread[index] ?? []
 
             // Elevate T3Code session state if any orchestrated child CLI is awaiting approval or working
             let effectiveState: AgentRunState = {
@@ -127,14 +192,50 @@ public final class T3CodeProvider: AgentProvider, Sendable {
                 lastUpdated: max(t3Session.lastUpdated, matchingChildren.map(\.lastUpdated).max() ?? t3Session.lastUpdated)
             )
 
-            return SharedCLIDiscoveryCache.toAgentSession(
-                effectiveStatus,
-                providerID: .t3Code,
-                orchestratedChildren: matchingChildren,
-                diagnostics: diagnostics
+            mappedSessions.append(
+                SharedCLIDiscoveryCache.toAgentSession(
+                    effectiveStatus,
+                    providerID: .t3Code,
+                    orchestratedChildren: matchingChildren,
+                    diagnostics: diagnostics
+                )
             )
         }
 
-        return await storage.reconcileSessions(newSessions: mappedSessions, now: Date())
+        // Surface real T3-orchestrated live CLI children (with actual PID) not matched to a single thread
+        for child in standaloneChildren {
+            let standaloneChild = AgentSessionStatus(
+                id: Self.normalizedChildSessionID(child.id),
+                provider: child.provider,
+                surface: .t3Orchestrated,
+                pid: child.pid,
+                parentT3PID: child.parentT3PID,
+                projectName: child.projectName,
+                workspacePath: child.workspacePath,
+                gitBranch: child.gitBranch,
+                modelName: child.modelName,
+                state: child.state,
+                tokenUsage: child.tokenUsage,
+                lastUpdated: child.lastUpdated
+            )
+            mappedSessions.append(
+                SharedCLIDiscoveryCache.toAgentSession(
+                    standaloneChild,
+                    providerID: .t3Code,
+                    orchestratedChildren: [],
+                    diagnostics: diagnostics
+                )
+            )
+        }
+
+        let providerError: String? = t3Result.metadataStatus == .unavailable
+            ? (t3Result.metadataError ?? "T3 Code thread metadata unavailable")
+            : nil
+
+        return await storage.reconcileSessions(
+            newSessions: mappedSessions,
+            now: Date(),
+            providerError: providerError
+        )
     }
 }

@@ -216,6 +216,7 @@ public struct ProviderSectionView: View {
                                     session: session,
                                     isExpanded: expandedSessionIds.contains(session.id),
                                     hideProjectPaths: settings?.hideProjectPaths ?? false,
+                                    waitingSince: session.state == .waiting ? snapshot.waitingSince(for: session.id) : nil,
                                     onExpansionChange: { onSessionExpansionChange?(session.id, $0) }
                                 )
                             }

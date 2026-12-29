@@ -1216,6 +1216,286 @@ final class SessionStoreTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testDiscoveryReadErrorPreservesSessionsThenRecoversThenGenuineFailed() async {
+        final class ScriptedProvider: AgentProvider, Sendable {
+            let id: ProviderID = .codex
+            let displayName: String = "Codex"
+            private let state = OSAllocatedUnfairLock(initialState: Result<[AgentSession], Error>.success([]))
+
+            func setResult(_ result: Result<[AgentSession], Error>) {
+                state.withLock { $0 = result }
+            }
+
+            func availability() async -> ProviderAvailability { .available }
+
+            func discoverSessions() async throws -> [AgentSession] {
+                try state.withLock { $0 }.get()
+            }
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_790_000_000)
+        let t1 = Date(timeIntervalSince1970: 1_790_000_030)
+        let t2 = Date(timeIntervalSince1970: 1_790_000_060)
+        let proc = AgentProcess(pid: 777, executable: "codex", commandLine: "codex", provider: .codex)
+        let initialDiagnostics = ProviderDiscoveryDiagnostics(
+            processesDetected: 1,
+            logicalSessions: 1,
+            workspacesResolved: 1,
+            metadataStatus: .available,
+            discoveryDuration: 0.01
+        )
+        let workingT0 = AgentSession(
+            id: "s-life",
+            provider: .codex,
+            projectName: "Loom",
+            state: .working,
+            lastActivityAt: t0,
+            summary: "Running tests",
+            pid: 777,
+            associatedProcesses: [proc],
+            diagnostics: initialDiagnostics
+        )
+
+        let provider = ScriptedProvider()
+        provider.setResult(.success([workingT0]))
+
+        let store = SessionStore(providers: [provider])
+        let events = OSAllocatedUnfairLock(initialState: [MonitoringEvent]())
+        store.onMonitoringEvent = { event in
+            events.withLock { $0.append(event) }
+        }
+
+        // 1. Seed initial working session
+        await store.refreshLiveness()
+        XCTAssertEqual(store.snapshot(for: .codex)?.sessions.first?.state, .working)
+        XCTAssertEqual(store.snapshot(for: .codex)?.sessions.first?.lastActivityAt, t0)
+        XCTAssertNil(store.snapshot(for: .codex)?.errorMessage)
+        XCTAssertTrue(events.withLock { $0.isEmpty })
+
+        // 2. Transient discovery read error transitions active/idle session to .unknown,
+        // preserves exact lastActivityAt/identity/processes, exposes error, and emits 0 events.
+        provider.setResult(.failure(MockProviderError.daemonUnavailable("Temporary read failure")))
+        await store.refreshLiveness()
+
+        let erroredSnap = store.snapshot(for: .codex)
+        XCTAssertEqual(erroredSnap?.errorMessage, "Temporary read failure")
+        XCTAssertEqual(erroredSnap?.diagnostics, initialDiagnostics)
+        XCTAssertEqual(erroredSnap?.sessions.count, 1)
+        XCTAssertEqual(erroredSnap?.sessions.first?.state, .unknown)
+        XCTAssertEqual(erroredSnap?.sessions.first?.lastActivityAt, t0)
+        XCTAssertEqual(erroredSnap?.sessions.first?.summary, "Running tests")
+        XCTAssertEqual(erroredSnap?.sessions.first?.pid, 777)
+        XCTAssertEqual(erroredSnap?.sessions.first?.associatedProcesses, [proc])
+        XCTAssertTrue(events.withLock { $0.isEmpty }, "Read error must not fire lifecycle events")
+
+        // 3. Recovery back to working clears error and updates activity without spurious events
+        let workingT1 = AgentSession(
+            id: "s-life",
+            provider: .codex,
+            projectName: "Loom",
+            state: .working,
+            lastActivityAt: t1,
+            summary: "Running tests",
+            pid: 777,
+            associatedProcesses: [proc],
+            diagnostics: initialDiagnostics
+        )
+        provider.setResult(.success([workingT1]))
+        await store.refreshLiveness()
+
+        let recoveredSnap = store.snapshot(for: .codex)
+        XCTAssertNil(recoveredSnap?.errorMessage)
+        XCTAssertEqual(recoveredSnap?.sessions.first?.state, .working)
+        XCTAssertEqual(recoveredSnap?.sessions.first?.lastActivityAt, t1)
+        XCTAssertTrue(events.withLock { $0.isEmpty }, "Recovery to working must not fire spurious events")
+
+        // 4. Genuine failed state fires .failed transition notification
+        let genuineFailed = AgentSession(
+            id: "s-life",
+            provider: .codex,
+            projectName: "Loom",
+            state: .failed,
+            lastActivityAt: t2,
+            summary: "Process exited with status 1",
+            pid: 777,
+            associatedProcesses: [proc],
+            diagnostics: initialDiagnostics
+        )
+        provider.setResult(.success([genuineFailed]))
+        await store.refreshLiveness()
+
+        let failedSnap = store.snapshot(for: .codex)
+        XCTAssertNil(failedSnap?.errorMessage)
+        XCTAssertEqual(failedSnap?.sessions.first?.state, .failed)
+        let captured = events.withLock { $0 }
+        XCTAssertEqual(captured.count, 1)
+        if case let .sessionStateTransition(session, fromState, toState) = captured.first {
+            XCTAssertEqual(session.id, "s-life")
+            XCTAssertEqual(fromState, .working)
+            XCTAssertEqual(toState, .failed)
+        } else {
+            XCTFail("Expected genuine .failed transition, got \(String(describing: captured.first))")
+        }
+    }
+
+    @MainActor
+    func testWaitingObservedSinceTracksDurationResetsMultipleSessionsAndClearsOnErrors() async {
+        final class ScriptedClockProvider: AgentProvider, Sendable {
+            let id: ProviderID
+            let displayName: String
+            private let state = OSAllocatedUnfairLock(initialState: (ProviderAvailability.available, Result<[AgentSession], Error>.success([])))
+
+            init(id: ProviderID, displayName: String) {
+                self.id = id
+                self.displayName = displayName
+            }
+
+            func set(_ availability: ProviderAvailability = .available, result: Result<[AgentSession], Error>) {
+                state.withLock { $0 = (availability, result) }
+            }
+
+            func availability() async -> ProviderAvailability { state.withLock { $0.0 } }
+            func discoverSessions() async throws -> [AgentSession] { try state.withLock { $0.1 }.get() }
+        }
+
+        let base = Date(timeIntervalSince1970: 1_790_000_000)
+        let clockLock = OSAllocatedUnfairLock(initialState: base)
+        let provider = ScriptedClockProvider(id: .codex, displayName: "Codex")
+        let otherProvider = ScriptedClockProvider(id: .claude, displayName: "Claude Code")
+        let store = SessionStore(
+            providers: [provider, otherProvider],
+            now: { clockLock.withLock { $0 } }
+        )
+
+        let waitA = AgentSession(id: "shared-id", provider: .codex, projectName: "A", state: .waiting)
+        let waitB = AgentSession(id: "wait-b", provider: .codex, projectName: "B", state: .waiting)
+        let otherWait = AgentSession(id: "shared-id", provider: .claude, projectName: "C", state: .waiting)
+
+        // 1. Initial discovery records t0 for both sessions and isolates per provider
+        provider.set(result: .success([waitA, waitB]))
+        otherProvider.set(result: .success([otherWait]))
+        await store.refreshLiveness()
+        XCTAssertEqual(store.snapshot(for: .codex)?.waitingSince(for: "shared-id"), base)
+        XCTAssertEqual(store.snapshot(for: .codex)?.waitingSince(for: "wait-b"), base)
+        XCTAssertEqual(store.snapshot(for: .claude)?.waitingSince(for: "shared-id"), base)
+
+        // 2. Continuous waiting preserves original observed timestamp
+        let t6m = base.addingTimeInterval(360)
+        clockLock.withLock { $0 = t6m }
+        await store.refreshLiveness()
+        XCTAssertEqual(store.snapshot(for: .codex)?.waitingSince(for: "shared-id"), base)
+        XCTAssertEqual(store.snapshot(for: .codex)?.waitingSince(for: "wait-b"), base)
+
+        // 3. Departure clears one session while preserving the other
+        let t10m = base.addingTimeInterval(600)
+        clockLock.withLock { $0 = t10m }
+        provider.set(result: .success([waitA]))
+        await store.refreshLiveness()
+        XCTAssertEqual(store.snapshot(for: .codex)?.waitingSince(for: "shared-id"), base)
+        XCTAssertNil(store.snapshot(for: .codex)?.waitingSince(for: "wait-b"))
+
+        // 4. Transition out of waiting clears timestamp
+        let t12m = base.addingTimeInterval(720)
+        clockLock.withLock { $0 = t12m }
+        let workingA = AgentSession(id: "shared-id", provider: .codex, projectName: "A", state: .working)
+        provider.set(result: .success([workingA, waitB]))
+        await store.refreshLiveness()
+        XCTAssertNil(store.snapshot(for: .codex)?.waitingSince(for: "shared-id"))
+        XCTAssertEqual(store.snapshot(for: .codex)?.waitingSince(for: "wait-b"), t12m)
+
+        // 5. Discovery read error clears waiting timestamps and marks waiting session .unknown
+        let t15m = base.addingTimeInterval(900)
+        clockLock.withLock { $0 = t15m }
+        provider.set(result: .failure(MockProviderError.daemonUnavailable("Read failed")))
+        await store.refreshLiveness()
+        XCTAssertNil(store.snapshot(for: .codex)?.waitingSince(for: "wait-b"))
+        XCTAssertEqual(store.snapshot(for: .codex)?.sessions.first(where: { $0.id == "wait-b" })?.state, .unknown)
+        XCTAssertEqual(store.snapshot(for: .claude)?.waitingSince(for: "shared-id"), base, "Other provider unaffected")
+
+        // 6. Recovery back to waiting starts a fresh observation timestamp
+        let t18m = base.addingTimeInterval(1080)
+        clockLock.withLock { $0 = t18m }
+        provider.set(result: .success([waitB]))
+        await store.refreshLiveness()
+        XCTAssertEqual(store.snapshot(for: .codex)?.waitingSince(for: "wait-b"), t18m)
+
+        // 7. Unavailable clears waiting timestamps
+        let t20m = base.addingTimeInterval(1200)
+        clockLock.withLock { $0 = t20m }
+        provider.set(.unavailable(reason: "Missing"), result: .success([]))
+        await store.refreshLiveness()
+        XCTAssertNil(store.snapshot(for: .codex)?.waitingSince(for: "wait-b"))
+
+        // 8. Disabling clears waiting timestamps
+        store.updateEnabledProviders([.codex])
+        XCTAssertNil(store.snapshot(for: .claude)?.waitingSince(for: "shared-id"))
+    }
+
+    @MainActor
+    func testWaitingObservedSinceClearsOnUnavailableMetadataAndRestartsOnGoodMetadata() async {
+        final class MetadataScriptedProvider: AgentProvider, Sendable {
+            let id: ProviderID = .t3Code
+            let displayName: String = "T3 Code"
+            private let state = OSAllocatedUnfairLock(initialState: ([AgentSession](), ProviderDiscoveryDiagnostics?.none))
+
+            func set(sessions: [AgentSession], diagnostics: ProviderDiscoveryDiagnostics?) {
+                state.withLock { $0 = (sessions, diagnostics) }
+            }
+
+            func availability() async -> ProviderAvailability { .available }
+            func discoverSessions() async throws -> [AgentSession] { state.withLock { $0.0 } }
+            func lastDiagnostics() async -> ProviderDiscoveryDiagnostics? { state.withLock { $0.1 } }
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_790_000_000)
+        let t1 = t0.addingTimeInterval(180)
+        let t2 = t0.addingTimeInterval(360)
+        let clock = OSAllocatedUnfairLock(initialState: t0)
+
+        let goodDiag = ProviderDiscoveryDiagnostics(
+            processesDetected: 1,
+            logicalSessions: 1,
+            workspacesResolved: 1,
+            metadataStatus: .available,
+            discoveryDuration: 0.01
+        )
+        let unavailableDiag = ProviderDiscoveryDiagnostics(
+            processesDetected: 1,
+            logicalSessions: 1,
+            workspacesResolved: 0,
+            metadataStatus: .unavailable,
+            metadataError: "Metadata read failed",
+            discoveryDuration: 0.01
+        )
+
+        let provider = MetadataScriptedProvider()
+        let store = SessionStore(providers: [provider], now: { clock.withLock { $0 } })
+        let waitingSession = AgentSession(id: "t3-wait", provider: .t3Code, projectName: "Loom", state: .waiting)
+
+        // 1. Good metadata records initial waiting timestamp at t0
+        provider.set(sessions: [waitingSession], diagnostics: goodDiag)
+        await store.refreshLiveness()
+        XCTAssertEqual(store.snapshot(for: .t3Code)?.sessions.first?.state, .waiting)
+        XCTAssertEqual(store.snapshot(for: .t3Code)?.waitingSince(for: "t3-wait"), t0)
+
+        // 2. Unavailable metadata preserves the waiting row from discovery, but clears wait timing
+        clock.withLock { $0 = t1 }
+        provider.set(sessions: [waitingSession], diagnostics: unavailableDiag)
+        await store.refreshLiveness()
+        XCTAssertEqual(store.snapshot(for: .t3Code)?.availability, .available)
+        XCTAssertEqual(store.snapshot(for: .t3Code)?.sessions.first?.state, .waiting)
+        XCTAssertEqual(store.snapshot(for: .t3Code)?.diagnostics?.metadataStatus, .unavailable)
+        XCTAssertNil(store.snapshot(for: .t3Code)?.waitingSince(for: "t3-wait"))
+
+        // 3. Good metadata restarts the wait timer fresh at t2
+        clock.withLock { $0 = t2 }
+        provider.set(sessions: [waitingSession], diagnostics: goodDiag)
+        await store.refreshLiveness()
+        XCTAssertEqual(store.snapshot(for: .t3Code)?.sessions.first?.state, .waiting)
+        XCTAssertEqual(store.snapshot(for: .t3Code)?.waitingSince(for: "t3-wait"), t2)
+    }
+
     #if canImport(AppKit)
     @MainActor
     func testWakeNotificationTriggersImmediateRefresh() async {

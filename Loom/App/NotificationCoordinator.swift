@@ -315,12 +315,17 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
         content.body = body
         content.sound = .default
         content.categoryIdentifier = Self.categoryIdentifier
-        content.userInfo = [
+        var userInfo: [String: String] = [
             NotificationPayloadKey.targetTab: targetTab,
-            NotificationPayloadKey.providerID: providerID?.rawValue as Any,
-            NotificationPayloadKey.sessionID: sessionID as Any,
             NotificationPayloadKey.eventType: eventType
         ]
+        if let providerID {
+            userInfo[NotificationPayloadKey.providerID] = providerID.rawValue
+        }
+        if let sessionID {
+            userInfo[NotificationPayloadKey.sessionID] = sessionID
+        }
+        content.userInfo = userInfo
 
         let request = UNNotificationRequest(
             identifier: identifier,
@@ -479,15 +484,20 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
         self.lastDeepLinkPayload = payload
         self.onDeepLink?(payload)
 
+        var userInfo: [String: String] = [
+            NotificationPayloadKey.targetTab: targetTab,
+            "actionIdentifier": actionIdentifier
+        ]
+        if let providerID {
+            userInfo[NotificationPayloadKey.providerID] = providerID.rawValue
+        }
+        if let sessionID {
+            userInfo[NotificationPayloadKey.sessionID] = sessionID
+        }
         NotificationCenter.default.post(
             name: Self.deepLinkNotification,
             object: nil,
-            userInfo: [
-                NotificationPayloadKey.targetTab: targetTab,
-                NotificationPayloadKey.providerID: providerID?.rawValue as Any,
-                NotificationPayloadKey.sessionID: sessionID as Any,
-                "actionIdentifier": actionIdentifier
-            ]
+            userInfo: userInfo
         )
     }
 

@@ -17,6 +17,8 @@ public final class DockController: NSObject, NSApplicationDelegate {
     public private(set) var settings: LoomSettings?
     public private(set) var isSettingsWindowPresented: Bool = false
     public private(set) var settingsWindow: NSWindow?
+    public private(set) var sessionDetailWindow: NSWindow?
+    public private(set) var usageWindow: NSWindow?
     public private(set) var settingsProviderContextID: ProviderID?
     private weak var configuredStore: SessionStore?
     private weak var presentedStore: SessionStore?
@@ -210,6 +212,238 @@ public final class DockController: NSObject, NSApplicationDelegate {
         default:
             return
         }
+    }
+
+    public func handleNotificationDeepLink(_ payload: DeepLinkPayload, store: SessionStore? = nil) {
+        let effectiveStore = store ?? configuredStore
+        let snapshots = effectiveStore?.providerSnapshots ?? []
+        let route = NotificationDeepLinkResolver.resolve(
+            targetTab: payload.targetTab,
+            providerID: payload.providerID,
+            sessionID: payload.sessionID,
+            snapshots: snapshots
+        )
+
+        switch route {
+        case .sessionFound(let match):
+            showSessionDetail(route: .sessionFound(match), store: effectiveStore)
+        case .sessionMissing(let providerID, let displayName):
+            showSessionDetail(route: .sessionMissing(providerID: providerID, providerDisplayName: displayName), store: effectiveStore)
+        case .usage(let providerID):
+            showUsage(providerID: providerID, store: effectiveStore)
+        case .settings:
+            showSettings(store: effectiveStore, tab: .general, resetTab: true)
+        case .ignore:
+            return
+        }
+    }
+
+    private func showSessionDetail(route: NotificationDeepLinkRoute, store: SessionStore?) {
+        let contentView = NotificationSessionDetailView(
+            route: route,
+            hideProjectPaths: settings?.hideProjectPaths ?? false,
+            onDismiss: { [weak self] in
+                self?.sessionDetailWindow?.close()
+            }
+        )
+
+        if let existing = sessionDetailWindow {
+            existing.contentView = NSHostingView(rootView: contentView)
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
+            existing.makeKeyAndOrderFront(nil)
+            NSApp?.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let size = NSSize(width: 440, height: 340)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentMinSize = NSSize(width: 360, height: 220)
+        window.center()
+        window.title = "Session Details"
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.contentView = NSHostingView(rootView: contentView)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+
+        self.sessionDetailWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp?.activate(ignoringOtherApps: true)
+    }
+
+    private func showUsage(providerID: ProviderID?, store: SessionStore?) {
+        let snapshots = store?.enabledSnapshots.filter { $0.providerID != .t3Code } ?? []
+        let filteredSnapshots: [ProviderSnapshot]
+        if let providerID {
+            filteredSnapshots = snapshots.filter { $0.providerID == providerID }
+        } else {
+            filteredSnapshots = snapshots
+        }
+
+        let contentView = NotificationUsageWindowView(
+            snapshots: filteredSnapshots,
+            providerID: providerID,
+            settings: settings,
+            onDismiss: { [weak self] in
+                self?.usageWindow?.close()
+            }
+        )
+
+        if let existing = usageWindow {
+            existing.contentView = NSHostingView(rootView: contentView)
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
+            existing.makeKeyAndOrderFront(nil)
+            NSApp?.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let size = NSSize(width: 420, height: 360)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentMinSize = NSSize(width: 340, height: 220)
+        window.center()
+        window.title = "Loom Usage"
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.contentView = NSHostingView(rootView: contentView)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+
+        self.usageWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp?.activate(ignoringOtherApps: true)
+    }
+}
+
+private struct NotificationSessionDetailView: View {
+    let route: NotificationDeepLinkRoute
+    let hideProjectPaths: Bool
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            switch route {
+            case .sessionFound(let match):
+                HStack(spacing: 8) {
+                    ProviderIconView(providerID: match.providerID, size: 16)
+                    Text(match.providerDisplayName)
+                        .font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                }
+                ScrollView {
+                    SessionRowView(
+                        session: match.session,
+                        isExpanded: true,
+                        showProvider: true,
+                        hideProjectPaths: hideProjectPaths,
+                        waitingSince: match.waitingSince
+                    )
+                }
+            case .sessionMissing(_, let displayName):
+                Spacer()
+                VStack(spacing: 8) {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.secondary)
+                    Text("Session not found")
+                        .font(.headline)
+                    Text(missingMessage(providerName: displayName))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("Close", action: onDismiss)
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity)
+                Spacer()
+            default:
+                EmptyView()
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background { LoomPanelMaterial() }
+    }
+
+    private func missingMessage(providerName: String?) -> String {
+        if let providerName, !providerName.isEmpty {
+            return "This \(providerName) session is no longer active or could not be matched."
+        }
+        return "This session is no longer active or could not be matched."
+    }
+}
+
+private struct NotificationUsageWindowView: View {
+    let snapshots: [ProviderSnapshot]
+    let providerID: ProviderID?
+    let settings: LoomSettings?
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if snapshots.isEmpty {
+                Spacer()
+                VStack(spacing: 8) {
+                    Image(systemName: "gauge.with.dots.needle.33percent")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.secondary)
+                    Text("Usage unavailable")
+                        .font(.headline)
+                    Text(unavailableMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("Close", action: onDismiss)
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity)
+                Spacer()
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(snapshots) { snapshot in
+                            ProviderSectionView(
+                                snapshot: snapshot,
+                                showsSessions: false,
+                                showsUsage: true,
+                                showsDiagnostics: false,
+                                settings: settings
+                            )
+                            if snapshot.id != snapshots.last?.id {
+                                Divider()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background { LoomPanelMaterial() }
+    }
+
+    private var unavailableMessage: String {
+        if let providerID {
+            return "No quota data is currently available for \(providerID.displayName)."
+        }
+        return "No quota data is currently available."
     }
 }
 

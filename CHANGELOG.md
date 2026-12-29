@@ -5,6 +5,15 @@ All notable changes to Loom are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-29
+
+### Fixed
+- **Standalone CLI Enrichment (Codex & Claude)**: Ignore inactive and T3-orchestrated history during enrichment. Resolve exact session ID and PID evidence before any workspace path fallback, guard PID reuse using real kernel process start times where available (never inventing start times), and refuse ambiguous path-only assignment when multiple processes, sessions, or transcripts share a repository path.
+- **Notification Deep-Link Routing**: Wired `NotificationCoordinator` deep links to an app consumer in `DockController`. Session clicks open the matching session details strictly by provider and session ID with a safe missing-session state. Usage and settings routes stay separate without auto-execution or incorrect host-app focus.
+- **Privacy Mode Redaction**: Protected project paths, path-bearing session IDs, branches, and raw evidence in copied metadata, menus, widget snapshots, and session detail UI when **Hide project paths** is enabled.
+- **Widget Overflow & Attention Priority**: Removed silent `prefix(3)` truncation across widget families. Fits up to four providers where space permits, prioritizes enabled waiting/failed providers first in constrained layouts, and explicitly signals overflow counts (highlighting attention-needing hidden providers in orange).
+- **Reliability & Waiting Age**: Carried forward T3 Code completed-history filtering, direct read-only WAL-visible Antigravity SQLite correlation, truthful discovery-error transitions to `.unknown` with spurious alert suppression, observed waiting age (`Waiting <1m` / `Waiting 6m`), stable-width Needs Attention menu bar badge, plist-safe notification `userInfo`, and T3 Code settings labeling.
+
 ## [1.2.0] - Unreleased
 
 ### Added

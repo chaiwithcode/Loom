@@ -458,6 +458,47 @@ final class NotificationEventTests: XCTestCase {
         XCTAssertTrue(events.isEmpty, "Must not fire Finished notification when provider discovery was cancelled")
     }
 
+    func testLifecycleTransitionsSuppressedWhileProviderFailedOrCancelledThenGenuineFailedFires() {
+        let detector = SessionTransitionDetector()
+        let t0 = Date(timeIntervalSince1970: 1_790_000_000)
+
+        let working = AgentSession(id: "s-sup", provider: .codex, projectName: "Loom", state: .working)
+        let spuriousWaiting = AgentSession(id: "s-sup", provider: .codex, projectName: "Loom", state: .waiting, summary: "Unverified waiting")
+        let spuriousFinished = AgentSession(id: "s-sup", provider: .codex, projectName: "Loom", state: .finished)
+        let spuriousFailed = AgentSession(id: "s-sup", provider: .codex, projectName: "Loom", state: .failed, summary: "Read error")
+        let genuineFailed = AgentSession(id: "s-sup", provider: .codex, projectName: "Loom", state: .failed, summary: "Process crashed")
+
+        // 1. Seed working
+        XCTAssertTrue(detector.detectTransitions(currentSessions: [working], observedAt: t0).isEmpty)
+
+        // 2. While provider failed, suppress all spurious transitions (waiting/finished/failed/departed)
+        XCTAssertTrue(detector.detectTransitions(currentSessions: [spuriousWaiting], failedProviders: [.codex], observedAt: t0.addingTimeInterval(5)).isEmpty)
+        XCTAssertTrue(detector.detectTransitions(currentSessions: [spuriousFinished], failedProviders: [.codex], observedAt: t0.addingTimeInterval(10)).isEmpty)
+        XCTAssertTrue(detector.detectTransitions(currentSessions: [spuriousFailed], failedProviders: [.codex], observedAt: t0.addingTimeInterval(15)).isEmpty)
+        XCTAssertTrue(detector.detectTransitions(currentSessions: [], failedProviders: [.codex], observedAt: t0.addingTimeInterval(20)).isEmpty)
+
+        // 3. While provider cancelled, suppress all spurious transitions
+        XCTAssertTrue(detector.detectTransitions(currentSessions: [spuriousFailed], cancelledProviders: [.codex], observedAt: t0.addingTimeInterval(25)).isEmpty)
+        XCTAssertTrue(detector.detectTransitions(currentSessions: [spuriousWaiting], cancelledProviders: [.codex], observedAt: t0.addingTimeInterval(30)).isEmpty)
+
+        // 4. Recovery to working produces no spurious alerts and keeps trusted baseline
+        XCTAssertTrue(detector.detectTransitions(currentSessions: [working], observedAt: t0.addingTimeInterval(35)).isEmpty)
+
+        // 5. Genuine failed transition still fires once provider is healthy
+        let failedEvents = detector.detectTransitions(currentSessions: [genuineFailed], observedAt: t0.addingTimeInterval(40))
+        XCTAssertEqual(failedEvents.count, 1)
+        if case let .sessionStateTransition(session, fromState, toState) = failedEvents.first {
+            XCTAssertEqual(session.id, "s-sup")
+            XCTAssertEqual(fromState, .working)
+            XCTAssertEqual(toState, .failed)
+        } else {
+            XCTFail("Expected .failed transition event")
+        }
+
+        // 6. Recovery back to working stays silent
+        XCTAssertTrue(detector.detectTransitions(currentSessions: [working], observedAt: t0.addingTimeInterval(45)).isEmpty)
+    }
+
     func testSessionHelperProcessDeduplication() {
         let detector = SessionTransitionDetector()
 
@@ -668,6 +709,94 @@ final class NotificationEventTests: XCTestCase {
         XCTAssertEqual(loaded.count, 1)
         let diskText = String(data: defaults.data(forKey: "com.loom.notificationHistory.v1") ?? Data(), encoding: .utf8) ?? ""
         XCTAssertFalse(diskText.contains("/Users/private"))
+    }
+
+    func testNotificationDeepLinkResolverMatchesProviderAndSessionID() {
+        let waitDate = Date(timeIntervalSince1970: 1_790_000_000)
+        let codexSession = AgentSession(
+            id: "shared-session-id",
+            provider: .codex,
+            projectName: "Loom",
+            state: .waiting,
+            providerSessionID: "ext-codex-1"
+        )
+        let claudeSession = AgentSession(
+            id: "shared-session-id",
+            provider: .claude,
+            projectName: "Other",
+            state: .working,
+            providerSessionID: "ext-claude-1"
+        )
+        let snapshots = [
+            ProviderSnapshot(
+                providerID: .codex,
+                displayName: "Codex",
+                availability: .available,
+                sessions: [codexSession],
+                waitingObservedSince: ["shared-session-id": waitDate]
+            ),
+            ProviderSnapshot(
+                providerID: .claude,
+                displayName: "Claude Code",
+                availability: .available,
+                sessions: [claudeSession]
+            )
+        ]
+
+        // 1. Exact provider + session ID matches right session and preserves waitingSince
+        let found = NotificationDeepLinkResolver.resolve(
+            targetTab: "sessions",
+            providerID: .codex,
+            sessionID: "shared-session-id",
+            snapshots: snapshots
+        )
+        XCTAssertEqual(
+            found,
+            .sessionFound(
+                NotificationSessionMatch(
+                    providerID: .codex,
+                    providerDisplayName: "Codex",
+                    session: codexSession,
+                    waitingSince: waitDate
+                )
+            )
+        )
+
+        // 2. Provider mismatch / stale session returns safe missing state
+        let wrongProvider = NotificationDeepLinkResolver.resolve(
+            targetTab: "sessions",
+            providerID: .antigravity,
+            sessionID: "shared-session-id",
+            snapshots: snapshots
+        )
+        XCTAssertEqual(wrongProvider, .sessionMissing(providerID: .antigravity, providerDisplayName: "Antigravity"))
+
+        let staleSession = NotificationDeepLinkResolver.resolve(
+            targetTab: "sessions",
+            providerID: .codex,
+            sessionID: "deleted-session",
+            snapshots: snapshots
+        )
+        XCTAssertEqual(staleSession, .sessionMissing(providerID: .codex, providerDisplayName: "Codex"))
+
+        // 3. Missing providerID never guesses across providers
+        let noProvider = NotificationDeepLinkResolver.resolve(
+            targetTab: "sessions",
+            providerID: nil,
+            sessionID: "shared-session-id",
+            snapshots: snapshots
+        )
+        XCTAssertEqual(noProvider, .sessionMissing(providerID: nil, providerDisplayName: nil))
+
+        // 4. Usage and settings stay separate
+        XCTAssertEqual(
+            NotificationDeepLinkResolver.resolve(targetTab: "usage", providerID: .codex, sessionID: nil, snapshots: snapshots),
+            .usage(providerID: .codex)
+        )
+        XCTAssertEqual(
+            NotificationDeepLinkResolver.resolve(targetTab: "settings", providerID: nil, sessionID: nil, snapshots: snapshots),
+            .settings
+        )
     }
 
     private func isolatedHistoryDefaults() -> UserDefaults {

@@ -129,29 +129,46 @@ public final class CodexCLIDetector: Sendable {
         var matchedRolloutURLs = Set<URL>()
         var results: [AgentSessionStatus] = []
 
-        // 3. Match live processes to their active rollout transcript by CWD
+        // 3. Match live processes to their active rollout transcript by CWD ONLY when unambiguous
         let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
         let recentThreshold = Date().addingTimeInterval(-300) // 5 minutes
+
+        var liveProcCountByCWD: [String: Int] = [:]
+        for proc in liveCodexProcs {
+            if let norm = proc.cwd.map(Self.normalizePath) {
+                liveProcCountByCWD[norm, default: 0] += 1
+            }
+        }
+        var rolloutCountByCWD: [String: Int] = [:]
+        for item in parsedRollouts {
+            if let norm = item.parsed.cwd.map(Self.normalizePath) {
+                rolloutCountByCWD[norm, default: 0] += 1
+            }
+        }
 
         for proc in liveCodexProcs {
             let parentT3 = ProcessTreeScanner.findAncestor(of: proc.pid, in: processTable, matching: t3RootPIDs)
             let surface: AgentSurface = parentT3 != nil ? .t3Orchestrated : .cli
 
-            let normalizedCwd = proc.cwd.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+            let normalizedCwd = proc.cwd.map(Self.normalizePath)
 
-            let matchingRollout = parsedRollouts.first { candidate in
-                guard !matchedRolloutURLs.contains(candidate.url) else { return false }
-                guard let procCWD = proc.cwd, let fileCWD = candidate.parsed.cwd else { return false }
-                guard Self.normalizePath(procCWD) == Self.normalizePath(fileCWD) else { return false }
-
-                if normalizedCwd == "/" {
-                    return false
+            let matchingRollout: (url: URL, snapshot: JSONLSnapshot, parsed: JSONLProviderParsers.CodexParsedTranscript)? = {
+                guard let norm = normalizedCwd, norm != "/" else { return nil }
+                // Never assign model/usage/sessionID by shared path alone when multiple
+                // live processes or multiple candidate transcripts share the same CWD.
+                guard liveProcCountByCWD[norm] == 1, rolloutCountByCWD[norm] == 1 else {
+                    return nil
                 }
-                if normalizedCwd == homePath {
-                    return candidate.snapshot.modifiedAt >= recentThreshold && candidate.parsed.cwd == homePath
+                return parsedRollouts.first { candidate in
+                    guard !matchedRolloutURLs.contains(candidate.url) else { return false }
+                    guard let fileCWD = candidate.parsed.cwd else { return false }
+                    guard Self.normalizePath(fileCWD) == norm else { return false }
+                    if norm == homePath {
+                        return candidate.snapshot.modifiedAt >= recentThreshold
+                    }
+                    return true
                 }
-                return true
-            }
+            }()
 
             // Filter out background codex helper processes whose cwd == "/" or cwd == homePath if they have no matching transcript
             if matchingRollout == nil && (normalizedCwd == nil || normalizedCwd == "/" || normalizedCwd == homePath) {
@@ -208,7 +225,8 @@ public final class CodexCLIDetector: Sendable {
                     modelName: matchingRollout?.parsed.model,
                     state: state,
                     tokenUsage: matchingRollout?.parsed.latestTokenUsage,
-                    lastUpdated: matchingRollout?.snapshot.modifiedAt ?? Date()
+                    lastUpdated: matchingRollout?.snapshot.modifiedAt ?? Date(),
+                    startedAt: proc.startedAt
                 )
             )
         }

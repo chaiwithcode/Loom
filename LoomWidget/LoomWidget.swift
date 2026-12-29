@@ -185,14 +185,25 @@ struct LoomSmallWidgetView: View {
                 Text("\(snapshot.totalSessionCount) sessions tracked")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                VStack(spacing: 4) {
-                    ForEach(snapshot.providers.prefix(3)) { provider in
+                let selection = LoomWidgetSnapshot.selectProviders(snapshot.providers, maxCount: 4)
+                let compact = selection.displayed.count > 3 || selection.overflowCount > 0
+                VStack(alignment: .leading, spacing: compact ? 2.5 : 4) {
+                    ForEach(selection.displayed) { provider in
                         HStack(spacing: 4) {
                             Text(provider.displayName).lineLimit(1).layoutPriority(1)
+                            if provider.needsAttention {
+                                Circle().fill(.orange).frame(width: 4, height: 4).accessibilityLabel("Needs attention")
+                            }
                             Spacer(minLength: 2)
                             Text(provider.isEnabled ? "\(provider.sessionCount)" : "Off")
                                 .monospacedDigit().foregroundStyle(.secondary)
-                        }.font(.system(size: 11))
+                        }.font(.system(size: compact ? 10 : 11))
+                    }
+                    if selection.overflowCount > 0 {
+                        Text("+\(selection.overflowCount) more")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(selection.overflowHasAttention ? Color.orange : Color.secondary)
+                            .lineLimit(1)
                     }
                 }
                 if snapshot.isStale(at: entry.date) {
@@ -235,34 +246,45 @@ struct LoomMediumWidgetView: View {
             .font(.system(size: 10))
             .frame(width: 105, alignment: .leading)
             Divider()
-            VStack(alignment: .leading, spacing: 12) {
-                if let snapshot = entry.snapshot {
-                    ForEach(snapshot.providers.prefix(3)) { provider in
+            let selection = entry.snapshot.map { LoomWidgetSnapshot.selectProviders($0.providers, maxCount: 4) }
+            let compact = (selection?.displayed.count ?? 0) > 3
+            VStack(alignment: .leading, spacing: compact ? 6 : 12) {
+                if let snapshot = entry.snapshot, let selection {
+                    ForEach(selection.displayed) { provider in
                         Link(destination: URL(string: "loom://provider/\(provider.id)")!) {
-                            VStack(alignment: .leading, spacing: 5) {
+                            VStack(alignment: .leading, spacing: compact ? 2 : 5) {
                                 HStack(spacing: 3) {
                                     Text(provider.displayName).fontWeight(.medium).layoutPriority(1)
+                                    if provider.needsAttention {
+                                        Circle().fill(.orange).frame(width: 5, height: 5).accessibilityLabel("Needs attention")
+                                    }
                                     Spacer(minLength: 0)
                                     Text(provider.isEnabled ? "\(provider.sessionCount) \(provider.sessionCount == 1 ? "session" : "sessions")" : "Off")
                                         .foregroundStyle(.secondary).monospacedDigit()
-                                }.font(.system(size: 12))
+                                }.font(.system(size: compact ? 11 : 12))
                                 if let window = provider.usage?.windows?.first,
                                    let percent = window.percentRemaining, provider.isEnabled {
                                     let cached = snapshot.isStale(at: entry.date) || provider.usageStatus == .stale
                                         || entry.date.timeIntervalSince(window.observedAt) > 900
                                     HStack(spacing: 6) {
-                                        RemainingBar(percent: percent, cached: cached)
-                                        Text("\(window.compactLabel) · \(percent)% left").font(.system(size: 10)).monospacedDigit()
+                                        RemainingBar(percent: percent, cached: cached, height: compact ? 3 : 4)
+                                        Text("\(window.compactLabel) · \(percent)% left").font(.system(size: compact ? 9 : 10)).monospacedDigit()
                                             .foregroundStyle(WidgetQuotaPresentation.color(percent: percent, cached: cached)).lineLimit(1).layoutPriority(1)
                                     }
                                     if cached { Text("Saved data").font(.system(size: 9)).foregroundStyle(.secondary) }
                                 } else {
                                     Text(!provider.isEnabled ? "Monitoring off" :
                                         provider.usageStatus == .unsupported ? "Quota not supported" : "Quota unavailable")
-                                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                                        .font(.system(size: compact ? 9 : 10)).foregroundStyle(.secondary)
                                 }
                             }
                         }.buttonStyle(.plain)
+                    }
+                    if selection.overflowCount > 0 {
+                        Text("+\(selection.overflowCount) more \(selection.overflowCount == 1 ? "provider" : "providers")")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(selection.overflowHasAttention ? Color.orange : Color.secondary)
+                            .lineLimit(1)
                     }
                 } else { Text("No provider data").font(.caption).foregroundStyle(.secondary) }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -459,10 +481,11 @@ struct LoomQuotaWidgetView: View {
     }
 
     private func multiProviderSmallView(_ providers: [ProviderWidgetSummary]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let selection = LoomWidgetSnapshot.selectProviders(providers, maxCount: 3)
+        return VStack(alignment: .leading, spacing: 6) {
             WidgetHeader(title: aggregateTitle)
             Spacer(minLength: 0)
-            ForEach(providers.prefix(3)) { provider in
+            ForEach(selection.displayed) { provider in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(provider.displayName)
                         .font(WidgetQuotaTypography.smallMultiProviderName)
@@ -492,6 +515,12 @@ struct LoomQuotaWidgetView: View {
                         }
                     }
                 }
+            }
+            if selection.overflowCount > 0 {
+                Text("+\(selection.overflowCount) more")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(selection.overflowHasAttention ? Color.orange : Color.secondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -531,10 +560,19 @@ struct LoomQuotaWidgetView: View {
     }
 
     private func mediumQuotaView(_ providers: [ProviderWidgetSummary]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            WidgetHeader(title: headerTitle)
+        let selection = LoomWidgetSnapshot.selectProviders(providers, maxCount: 3)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                WidgetHeader(title: headerTitle)
+                if selection.overflowCount > 0 {
+                    Text("+\(selection.overflowCount) more")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(selection.overflowHasAttention ? Color.orange : Color.secondary)
+                        .lineLimit(1)
+                }
+            }
             HStack(alignment: .top, spacing: 10) {
-                ForEach(providers.prefix(3)) { provider in
+                ForEach(selection.displayed) { provider in
                     LoomUsageOverviewMediumColumn(provider: provider, entry: entry)
                 }
             }
@@ -559,12 +597,19 @@ struct LoomQuotaWidgetView: View {
                 }
             }
 
-            let displayProviders = Array(providers.prefix(3))
+            let selection = LoomWidgetSnapshot.selectProviders(providers, maxCount: 4)
+            let displayProviders = selection.displayed
             ForEach(Array(displayProviders.enumerated()), id: \.element.id) { index, provider in
                 if index > 0 {
                     Divider()
                 }
                 largeProviderSection(provider, maxRows: WidgetQuotaPresentation.rowLimit(for: provider, in: displayProviders))
+            }
+            if selection.overflowCount > 0 {
+                Text("+\(selection.overflowCount) more \(selection.overflowCount == 1 ? "provider" : "providers")")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(selection.overflowHasAttention ? Color.orange : Color.secondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -862,14 +907,21 @@ struct LoomUsageOverviewMediumView: View {
                     .frame(width: 92, alignment: .leading)
                     Divider()
                     let providers = snapshot.providers.filter { $0.isEnabled && $0.usageStatus != .unsupported }
+                    let selection = LoomWidgetSnapshot.selectProviders(providers, maxCount: 3)
                     VStack(alignment: .leading, spacing: 9) {
-                        if providers.isEmpty {
+                        if selection.displayed.isEmpty {
                             Text("No supported quota providers enabled")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         }
-                        ForEach(providers.prefix(3)) { provider in
+                        ForEach(selection.displayed) { provider in
                             quotaSummary(provider)
+                        }
+                        if selection.overflowCount > 0 {
+                            Text("+\(selection.overflowCount) more \(selection.overflowCount == 1 ? "provider" : "providers")")
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(selection.overflowHasAttention ? Color.orange : Color.secondary)
+                                .lineLimit(1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -6,6 +6,7 @@
 //  Licensed under the MIT License. See LICENSE for details.
 //
 
+import os
 import XCTest
 @testable import LoomCore
 
@@ -225,11 +226,16 @@ final class LiveSessionTruthfulnessTests: XCTestCase {
 
     @MainActor
     func testSessionStoreProtectsWorkingSessionsOnProviderCrash() async {
+        let initialActivity = Date(timeIntervalSince1970: 1_790_000_000)
+        let initialProcess = AgentProcess(pid: 4242, executable: "codex", commandLine: "codex", provider: .codex)
         let initialSession = AgentSession(
             id: "codex-crash-test",
             provider: .codex,
             projectName: "Loom",
-            state: .working
+            state: .working,
+            lastActivityAt: initialActivity,
+            pid: 4242,
+            associatedProcesses: [initialProcess]
         )
 
         let mockProvider = MockAgentProvider(
@@ -240,6 +246,10 @@ final class LiveSessionTruthfulnessTests: XCTestCase {
         )
 
         let store = SessionStore(providers: [mockProvider])
+        let emittedEvents = OSAllocatedUnfairLock(initialState: [MonitoringEvent]())
+        store.onMonitoringEvent = { event in
+            emittedEvents.withLock { $0.append(event) }
+        }
         await store.refresh()
 
         // Initially session is working
@@ -255,8 +265,20 @@ final class LiveSessionTruthfulnessTests: XCTestCase {
         let snapshot = store.snapshot(for: .codex)
         XCTAssertNotNil(snapshot?.errorMessage)
         let sessionAfterCrash = snapshot?.sessions.first
-        XCTAssertNotEqual(sessionAfterCrash?.state, .working, "Session must NOT remain stuck in .working after provider crash")
-        XCTAssertEqual(sessionAfterCrash?.state, .failed)
+        XCTAssertEqual(sessionAfterCrash?.state, .unknown, "Discovery read error must transition active session to .unknown, not stale .working or false .failed")
+        XCTAssertEqual(sessionAfterCrash?.lastActivityAt, initialActivity, "lastActivityAt must be preserved on discovery error")
+        XCTAssertEqual(sessionAfterCrash?.pid, 4242)
+        XCTAssertEqual(sessionAfterCrash?.associatedProcesses, [initialProcess])
+        XCTAssertTrue(emittedEvents.withLock { $0.isEmpty }, "Discovery error must not emit failed/finished alerts")
+
+        // Recovery back to working clears error and keeps transition tracking clean
+        mockProvider.setError(nil)
+        mockProvider.setSessions([initialSession])
+        await store.refresh()
+
+        XCTAssertNil(store.snapshot(for: .codex)?.errorMessage)
+        XCTAssertEqual(store.snapshot(for: .codex)?.sessions.first?.state, .working)
+        XCTAssertTrue(emittedEvents.withLock { $0.isEmpty })
     }
 
     @MainActor

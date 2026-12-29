@@ -19,6 +19,11 @@ extension LoomWidgetSnapshot {
         let attention = store.allSessions.filter { $0.state == .waiting || $0.state == .failed }.count
         let total = store.allSessions.count
 
+        let hidePaths = store.settings?.hideProjectPaths ?? false
+        func sanitize(_ value: String, fallback: String) -> String {
+            LoomSettings.safeDisplayText(value, hidePaths: hidePaths, fallback: fallback)
+        }
+
         var summaries: [ProviderWidgetSummary] = []
         for snapshot in store.orderedSnapshots {
             let isDegradedOrUnavailable: Bool
@@ -42,6 +47,9 @@ extension LoomWidgetSnapshot {
                 }
             }
 
+            let waitingCount = snapshot.sessions.filter { $0.state == .waiting }.count
+            let failedCount = snapshot.sessions.filter { $0.state == .failed }.count
+
             // Lifecycle summary
             let lifecycleSummary: String?
             if snapshot.sessions.isEmpty {
@@ -49,8 +57,6 @@ extension LoomWidgetSnapshot {
             } else {
                 let workingCount = snapshot.sessions.filter { $0.state == .working }.count
                 let startingCount = snapshot.sessions.filter { $0.state == .starting }.count
-                let waitingCount = snapshot.sessions.filter { $0.state == .waiting }.count
-                let failedCount = snapshot.sessions.filter { $0.state == .failed }.count
                 let idleCount = snapshot.sessions.filter { $0.state == .idle }.count
 
                 if failedCount > 0 {
@@ -81,18 +87,23 @@ extension LoomWidgetSnapshot {
                 )
             } else if let usage = snapshot.usage {
                 let windows = [usage.primaryBucket, usage.secondaryBucket].compactMap { $0 }.map {
-                    WidgetQuotaWindow(id: $0.identifier, label: $0.label,
-                        percentRemaining: $0.remainingPercent, resetsAt: $0.resetsAt, observedAt: usage.updatedAt,
-                        windowDurationMins: $0.windowDurationMins)
+                    WidgetQuotaWindow(
+                        id: $0.identifier,
+                        label: sanitize($0.label, fallback: "Window"),
+                        percentRemaining: $0.remainingPercent,
+                        resetsAt: $0.resetsAt,
+                        observedAt: usage.updatedAt,
+                        windowDurationMins: $0.windowDurationMins
+                    )
                 }
                 let groups = usage.additionalGroups.isEmpty ? nil : usage.additionalGroups.map { group in
                     WidgetQuotaGroup(
                         id: group.identifier,
-                        label: group.label,
+                        label: sanitize(group.label, fallback: "Limits"),
                         windows: group.buckets.map { bucket in
                             WidgetQuotaWindow(
                                 id: bucket.identifier,
-                                label: bucket.label,
+                                label: sanitize(bucket.label, fallback: "Window"),
                                 percentRemaining: bucket.remainingPercent,
                                 resetsAt: bucket.resetsAt,
                                 observedAt: usage.updatedAt,
@@ -105,6 +116,7 @@ extension LoomWidgetSnapshot {
                 let pctRemaining = primary?.remainingPercent
                 let pctUsed = primary?.usedPercent
                 let formattedReset = primary?.formattedResetTime()
+                let safePlan = usage.planType.map { sanitize($0, fallback: "Plan") }
 
                 if usage.isStale {
                     let label: String
@@ -122,7 +134,7 @@ extension LoomWidgetSnapshot {
                         percentUsed: pctUsed,
                         resetsAt: primary?.resetsAt,
                         formattedResetTime: formattedReset,
-                        planType: usage.planType,
+                        planType: safePlan,
                         summary: label,
                         windows: windows,
                         groups: groups
@@ -134,7 +146,7 @@ extension LoomWidgetSnapshot {
                     } else if let pctUsed {
                         label = "\(pctUsed)% used"
                     } else if let primaryLabel = primary?.label, !primaryLabel.isEmpty {
-                        label = primaryLabel
+                        label = sanitize(primaryLabel, fallback: "Available")
                     } else {
                         label = "Available"
                     }
@@ -145,7 +157,7 @@ extension LoomWidgetSnapshot {
                         percentUsed: pctUsed,
                         resetsAt: primary?.resetsAt,
                         formattedResetTime: formattedReset,
-                        planType: usage.planType,
+                        planType: safePlan,
                         summary: label,
                         windows: windows,
                         groups: groups
@@ -170,12 +182,13 @@ extension LoomWidgetSnapshot {
 
             summaries.append(ProviderWidgetSummary(
                 id: snapshot.providerID.rawValue,
-                displayName: snapshot.displayName,
+                displayName: sanitize(snapshot.displayName, fallback: snapshot.providerID.displayName),
                 sessionCount: snapshot.sessions.count,
                 healthStatus: healthStr,
                 isDegradedOrUnavailable: isDegradedOrUnavailable,
                 lifecycleSummary: lifecycleSummary,
-                usage: usageSummary
+                usage: usageSummary,
+                attentionSessionCount: waitingCount + failedCount
             ))
         }
 

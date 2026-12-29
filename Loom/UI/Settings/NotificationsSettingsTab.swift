@@ -279,10 +279,8 @@ public struct NotificationsSettingsTab: View {
 
     private static func providerLabel(_ provider: ProviderID?) -> String {
         guard let provider else { return "Loom" }
-        if provider == .codex { return "Codex" }
-        if provider == .claude { return "Claude Code" }
-        if provider == .antigravity { return "Antigravity" }
-        return "Agent"
+        guard ProviderID.knownProviders.contains(provider) else { return "Agent" }
+        return provider.displayName
     }
 
     private static func deliveryLabel(_ status: NotificationRecord.DeliveryStatus) -> String {
