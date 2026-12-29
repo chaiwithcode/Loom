@@ -2,31 +2,102 @@ name: macOS checks
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main, develop]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner label
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+          - macos-15-intel
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    runs-on: macos-15
-    timeout-minutes: 15
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
     steps:
       - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - name: Detect code changes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "code=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if ! CHANGED="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)"; then
+            echo "Diff failed; defaulting code=true"
+            echo "code=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if [ -z "${CHANGED}" ]; then
+            echo "Empty diff; defaulting code=true"
+            echo "code=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          CODE="false"
+          while IFS= read -r file; do
+            [ -z "${file}" ] && continue
+            case "${file}" in
+              docs/*|pages/*|*.md)
+                ;;
+              *)
+                CODE="true"
+                break
+                ;;
+            esac
+          done <<< "${CHANGED}"
+          echo "code=${CODE}" >> "${GITHUB_OUTPUT}"
+          echo "Detected code=${CODE}"
+
+  macos-ci:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner || 'macos-15' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache SwiftPM checkouts
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/checkouts
+            .build/repositories
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and package
         run: bash scripts/build-app.sh
       # The discovery smoke test requires a local Antigravity installation/store.
       # Keep test in source; this job does not claim live-database coverage.
+      # Portable tests run both LoomCoreTests and all 21 LoomRegressionTests.
       - name: Portable tests (live Antigravity discovery excluded)
         run: swift test --disable-sandbox --skip 'testRealAntigravityDiscoverySmokeTest'
-      - name: Dedicated regression tests
-        run: swift test --disable-sandbox --filter 'LoomRegressionTests.*'
       - name: Verify release and pages pipeline
         run: |
           bash scripts/verify-release-pipeline.sh
           bash scripts/verify-pages-staging.sh
       - name: Package development artifact
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           ARCH="$(uname -m)"
@@ -36,11 +107,44 @@ jobs:
           ditto -c -k --keepParent .build/Loom.app "${ZIP_PATH}"
           (cd .build/artifacts && shasum -a 256 "${ZIP_NAME}" > "${ZIP_NAME}.sha256")
       - name: Upload development build
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: Loom-development-macos-15-${{ runner.arch }}
+          name: Loom-development-${{ github.event_name == 'workflow_dispatch' && inputs.runner || 'macos-15' }}-${{ runner.arch }}
           path: |
             .build/artifacts/*.zip
             .build/artifacts/*.sha256
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
+
+  # Preserves the exact required status check name for Main and Develop rulesets
+  # while letting docs-only PRs pass cleanly without allocating a macOS runner.
+  build-and-test:
+    name: build-and-test
+    needs: [changes, macos-ci]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate required CI result
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          MACOS_RESULT: ${{ needs.macos-ci.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=${CHANGES_RESULT}, code=${CODE_CHANGED}, macos-ci=${MACOS_RESULT}"
+          if [ "${CHANGES_RESULT}" != "success" ]; then
+            echo "::error::Change detection failed (${CHANGES_RESULT})."
+            exit 1
+          fi
+          if [ "${CODE_CHANGED}" = "false" ] && [ "${MACOS_RESULT}" = "skipped" ]; then
+            echo "Docs-only PR: macOS build/tests skipped safely."
+            exit 0
+          fi
+          if [ "${MACOS_RESULT}" = "success" ]; then
+            echo "macOS build and tests succeeded."
+            exit 0
+          fi
+          echo "::error::macOS CI did not succeed (${MACOS_RESULT})."
+          exit 1

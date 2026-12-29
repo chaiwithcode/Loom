@@ -1,8 +1,6 @@
 name: Deploy Website & Sparkle Appcast to GitHub Pages
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
   push:
     branches: [main]
@@ -59,10 +57,7 @@ jobs:
           set -euo pipefail
 
           # 1. Resolve current published app release for Sparkle update feed
-          RELEASE_TAG="${{ github.event.release.tag_name }}"
-          if [[ -z "${RELEASE_TAG}" ]]; then
-            RELEASE_TAG="$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName 2>/dev/null || gh release list --repo "${{ github.repository }}" --limit 1 | awk '{print $3}')"
-          fi
+          RELEASE_TAG="$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName 2>/dev/null || gh release list --repo "${{ github.repository }}" --limit 1 | awk '{print $3}')"
           echo "Target app release for appcast: ${RELEASE_TAG:-latest}"
 
           echo "Downloading appcast.xml from current release (${RELEASE_TAG:-latest})..."
