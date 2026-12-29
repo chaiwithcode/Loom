@@ -45,15 +45,14 @@ public final class DefaultAntigravityProcessDiscoverer: AntigravityProcessDiscov
     }
 
     public func discoverProcesses() async -> [AgentProcess] {
-        let psOutput: String
-        do {
-            psOutput = try await executor.execute(
-                executablePath: psPath,
-                arguments: ["-ax", "-o", "pid=,ppid=,lstart=,command="]
-            )
-        } catch {
-            return []
-        }
+        (try? await discoverProcessSnapshot().processes) ?? []
+    }
+
+    public func discoverProcessSnapshot() async throws -> (processes: [AgentProcess], tree: ProcessTree) {
+        let psOutput = try await executor.execute(
+            executablePath: psPath,
+            arguments: ["-ax", "-o", "pid=,ppid=,lstart=,command="]
+        )
 
         let nodes = ProcessTree.parsePsOutput(psOutput)
         let tree = ProcessTree(nodes: nodes)
@@ -89,6 +88,6 @@ public final class DefaultAntigravityProcessDiscoverer: AntigravityProcessDiscov
             }
         }
 
-        return antigravityProcesses
+        return (processes: antigravityProcesses, tree: tree)
     }
 }

@@ -42,8 +42,13 @@ public final class ProcessTreeScanner: Sendable {
         guard count > 0 else { return [:] }
 
         var pids = [pid_t](repeating: 0, count: Int(count) * 2)
-        let actualBytes = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
-        let pidCount = Int(actualBytes) / MemoryLayout<pid_t>.stride
+        var actualBytes = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        if actualBytes > 0 && Int(actualBytes) / MemoryLayout<pid_t>.stride >= pids.count {
+            pids = [pid_t](repeating: 0, count: pids.count * 2)
+            actualBytes = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        }
+        guard actualBytes > 0 else { return [:] }
+        let pidCount = min(pids.count, Int(actualBytes) / MemoryLayout<pid_t>.stride)
 
         var table: [pid_t: MonitoredProcess] = [:]
         table.reserveCapacity(pidCount)
@@ -119,18 +124,20 @@ public final class ProcessTreeScanner: Sendable {
         }
     }
 
-    /// Walks up the PPID chain (max depth 8) to check if `pid` is a descendant of `ancestorPIDs`.
+    /// Walks up the PPID chain (max depth 32 with cycle guard) to check if `pid` is a descendant of `ancestorPIDs`.
     public static func findAncestor(
         of pid: pid_t,
         in table: [pid_t: MonitoredProcess],
         matching ancestorPIDs: Set<pid_t>
     ) -> pid_t? {
         var currentPID = pid
-        for _ in 0..<8 {
+        var visited = Set<pid_t>([pid])
+        for _ in 0..<32 {
             guard let proc = table[currentPID], proc.ppid > 1 else { return nil }
             if ancestorPIDs.contains(proc.ppid) {
                 return proc.ppid
             }
+            guard visited.insert(proc.ppid).inserted else { return nil }
             currentPID = proc.ppid
         }
         return nil

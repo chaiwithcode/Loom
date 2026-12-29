@@ -38,8 +38,18 @@ public final class AntigravityProvider: AgentProvider, Sendable {
             availabilityOverride ?? .available
         }
 
-        func reconcile(newSessions: [AgentSession], now: Date = Date(), reason: String? = nil) async -> [AgentSession] {
-            await reconciler.reconcile(newSessions: newSessions, now: now, providerTerminationReason: reason)
+        func reconcile(
+            newSessions: [AgentSession],
+            now: Date = Date(),
+            reason: String? = nil,
+            providerError: String? = nil
+        ) async -> [AgentSession] {
+            await reconciler.reconcile(
+                newSessions: newSessions,
+                now: now,
+                providerTerminationReason: reason,
+                providerError: providerError
+            )
         }
     }
     private let storage = DiagnosticsStorage()
@@ -86,8 +96,61 @@ public final class AntigravityProvider: AgentProvider, Sendable {
             .filter { $0.surface == .cli && $0.state != .inactive }
             .map { SharedCLIDiscoveryCache.toAgentSession($0, providerID: .antigravity) } ?? []
 
-        // 1. Process liveness gate: if neither Antigravity nor standalone CLI is running, reconcile empty sessions
-        let isRunning = await processDiscoverer.isAntigravityRunning() || !standaloneCLISessions.isEmpty
+        // Collect T3-orchestrated child PIDs so fallback mode cannot double-count T3-spawned agy processes
+        var t3ChildPIDs = Set<pid_t>()
+        if let cliSnapshot {
+            for status in cliSnapshot.antigravityStatuses where status.surface == .t3Orchestrated && status.state != .inactive {
+                if let pid = status.pid {
+                    t3ChildPIDs.insert(pid)
+                }
+            }
+            let rootT3PIDs = cliSnapshot.t3Result.rootT3PIDs
+            if !rootT3PIDs.isEmpty {
+                for (pid, _) in cliSnapshot.processTable {
+                    if ProcessTreeScanner.findAncestor(of: pid, in: cliSnapshot.processTable, matching: rootT3PIDs) != nil {
+                        t3ChildPIDs.insert(pid)
+                    }
+                }
+            }
+        }
+
+        // 1. Single process snapshot driving both liveness gate and discovery
+        let discoveredProcesses: [AgentProcess]
+        let processTree: ProcessTree
+        do {
+            let snapshot = try await processDiscoverer.discoverProcessSnapshot()
+            discoveredProcesses = snapshot.processes.filter { !t3ChildPIDs.contains($0.pid) }
+            processTree = snapshot.tree
+        } catch {
+            let duration = Date().timeIntervalSince(startTime)
+            let errorMessage = error.localizedDescription
+            let diag = ProviderDiscoveryDiagnostics(
+                processesDetected: 0,
+                logicalSessions: 0,
+                workspacesResolved: 0,
+                metadataStatus: .unavailable,
+                metadataError: errorMessage,
+                discoveryDuration: duration
+            )
+            await storage.update(diag, availability: .degraded(reason: "Process discovery unavailable: \(errorMessage)"))
+            return await storage.reconcile(
+                newSessions: [],
+                now: Date(),
+                reason: "Process discovery failed",
+                providerError: errorMessage
+            )
+        }
+
+        // For mock discoverers that only override isAntigravityRunning() (returning true with empty discoverProcesses()),
+        // preserve compatibility without issuing a second /bin/ps call in DefaultAntigravityProcessDiscoverer.
+        let mockReportsRunning: Bool
+        if !(processDiscoverer is DefaultAntigravityProcessDiscoverer) && discoveredProcesses.isEmpty {
+            mockReportsRunning = await processDiscoverer.isAntigravityRunning()
+        } else {
+            mockReportsRunning = false
+        }
+
+        let isRunning = !discoveredProcesses.isEmpty || mockReportsRunning || !standaloneCLISessions.isEmpty
         guard isRunning else {
             let duration = Date().timeIntervalSince(startTime)
             let diag = ProviderDiscoveryDiagnostics(
@@ -98,12 +161,11 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                 metadataError: nil,
                 discoveryDuration: duration
             )
-            await storage.update(diag)
+            await storage.update(diag, availability: .available)
             return await storage.reconcile(newSessions: [], now: Date(), reason: "Antigravity process terminated")
         }
 
-        let runningProcesses = await processDiscoverer.discoverProcesses()
-        let processCount = runningProcesses.isEmpty ? 1 : runningProcesses.count
+        let runningProcesses = discoveredProcesses
 
         // 2. Fetch active sessions from the local store with non-fatal error handling
         var records: [AntigravitySessionRecord] = []
@@ -129,7 +191,8 @@ public final class AntigravityProvider: AgentProvider, Sendable {
             if AntigravityParser.isActiveSession(
                 status: record.status,
                 notFullyIdle: record.notFullyIdle,
-                killed: record.killed
+                killed: record.killed,
+                hasWaitingSteps: record.hasWaitingSteps
             ) {
                 activeRecords.append(record)
             }
@@ -138,17 +201,6 @@ public final class AntigravityProvider: AgentProvider, Sendable {
         // 3. If database metadata yielded active records, build sessions from metadata
         if !activeRecords.isEmpty {
             var sessions: [AgentSession] = []
-            let duration = Date().timeIntervalSince(startTime)
-
-            let diagnostics = ProviderDiscoveryDiagnostics(
-                processesDetected: processCount,
-                logicalSessions: activeRecords.count,
-                workspacesResolved: activeRecords.filter { !AntigravityParser.parseWorkspaceURLs(from: $0.workspaceURIsJSON).isEmpty }.count,
-                metadataStatus: metadataStatus,
-                metadataError: metadataError,
-                discoveryDuration: duration
-            )
-            await storage.update(diagnostics)
 
             for record in activeRecords {
                 var projectName: String = "Antigravity Session"
@@ -170,27 +222,52 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                     branch = resolved.branch
                 }
 
-                if let host = runningProcesses.first?.hostApp {
+                // Match only processes that belong to this specific conversation; never attach all
+                // processes or runningProcesses.first?.pid to every DB session.
+                let tokenMatches = runningProcesses.filter { proc in
+                    guard let token = proc.sessionIDToken, !token.isEmpty else { return false }
+                    return token == record.conversationId
+                }
+
+                let matchedProcesses: [AgentProcess]
+                if !tokenMatches.isEmpty {
+                    matchedProcesses = tokenMatches
+                } else if activeRecords.count == 1, let primaryPath = projectPath?.standardizedFileURL.path {
+                    let pathMatches = runningProcesses.filter { proc in
+                        proc.workingDirectory?.standardizedFileURL.path == primaryPath
+                    }
+                    matchedProcesses = !pathMatches.isEmpty ? pathMatches : (runningProcesses.count == 1 ? runningProcesses : [])
+                } else if activeRecords.count == 1 && runningProcesses.count == 1 {
+                    matchedProcesses = runningProcesses
+                } else {
+                    matchedProcesses = []
+                }
+
+                if let host = matchedProcesses.first?.hostApp {
                     evidence.append("Host application: \(host.displayName)")
                 }
 
-                let startedAt: Date? = nil
+                let startedAt: Date? = matchedProcesses.compactMap(\.startedAt).min()
                 let lastActivityAt = AntigravityParser.parseDate(from: record.lastModifiedTime)
                 let cleanTitle = record.title.trimmingCharacters(in: .whitespacesAndNewlines)
 
+                let effectiveStatus = (record.hasWaitingSteps && record.status == "CASCADE_RUN_STATUS_IDLE")
+                    ? "CASCADE_RUN_STATUS_WAITING"
+                    : record.status
+
                 let sessionState = AntigravityParser.mapState(
-                    status: record.status,
-                    notFullyIdle: record.notFullyIdle
+                    status: effectiveStatus,
+                    notFullyIdle: record.notFullyIdle || record.hasWaitingSteps
                 )
                 let stateEvidence = AntigravityParser.stateEvidence(
-                    status: record.status,
-                    notFullyIdle: record.notFullyIdle
+                    status: effectiveStatus,
+                    notFullyIdle: record.notFullyIdle || record.hasWaitingSteps
                 )
                 evidence.append(stateEvidence)
 
                 let activity = AntigravityParser.activitySummary(
                     conversationId: record.conversationId,
-                    status: record.status,
+                    status: effectiveStatus,
                     title: cleanTitle
                 )
                 evidence.append(activity.evidence)
@@ -205,24 +282,32 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                     lastActivityAt: lastActivityAt,
                     branch: branch,
                     summary: activity.summary,
-                    pid: runningProcesses.first.map { Int($0.pid) },
+                    pid: matchedProcesses.count == 1 ? Int(matchedProcesses[0].pid) : nil,
                     providerSessionID: record.conversationId,
-                    associatedProcesses: runningProcesses,
-                    hostApp: runningProcesses.first?.hostApp ?? .antigravity,
-                    diagnostics: diagnostics,
+                    associatedProcesses: matchedProcesses,
+                    hostApp: matchedProcesses.first?.hostApp ?? .antigravity,
+                    diagnostics: nil,
                     discoveryEvidence: evidence
                 )
                 sessions.append(session)
             }
 
+            let mergedSessions = mergeWithStandaloneCLI(sessions: sessions, standalone: standaloneCLISessions)
+            let duration = Date().timeIntervalSince(startTime)
+            let diagnostics = computeDiagnostics(
+                mergedSessions: mergedSessions,
+                discoveredProcessCount: runningProcesses.count,
+                metadataStatus: metadataStatus,
+                metadataError: metadataError,
+                duration: duration
+            )
             await storage.update(diagnostics, availability: .available)
-            let finalSessions = mergeWithStandaloneCLI(sessions: sessions, standalone: standaloneCLISessions)
+            let finalSessions = attachDiagnostics(diagnostics, to: mergedSessions)
             return await storage.reconcile(newSessions: finalSessions, now: Date())
         }
 
         // 4. Graceful degradation: if metadata failed or was empty, fall back to real running processes only
         if metadataStatus == .unavailable {
-            let duration = Date().timeIntervalSince(startTime)
             let effectiveProcesses = runningProcesses.filter { $0.pid > 0 }
 
             // Group running processes into distinct logical CLI sessions
@@ -236,10 +321,27 @@ public final class AntigravityProvider: AgentProvider, Sendable {
             }
 
             var sessions: [AgentSession] = []
-            var workspacesResolvedCount = 0
 
             for root in rootProcesses {
-                let children = effectiveProcesses.filter { $0.parentPID == root.pid }
+                let treeDescendants = processTree.descendants(of: root.pid).map { node in
+                    AgentProcess(
+                        pid: node.pid,
+                        parentPID: node.parentPID,
+                        executable: node.executable,
+                        commandLine: node.command,
+                        workingDirectory: root.workingDirectory,
+                        startedAt: node.startedAt,
+                        provider: .antigravity,
+                        hostApp: root.hostApp ?? .antigravity,
+                        sessionIDToken: root.sessionIDToken
+                    )
+                }
+                let children: [AgentProcess]
+                if !treeDescendants.isEmpty {
+                    children = treeDescendants
+                } else {
+                    children = effectiveProcesses.filter { $0.parentPID == root.pid }
+                }
                 let cluster = [root] + children
 
                 let resolved = await workspaceResolver.resolveWorkspace(
@@ -247,9 +349,6 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                     parent: nil,
                     explicitMetadataURL: nil
                 )
-                if resolved.projectPath != nil {
-                    workspacesResolvedCount += 1
-                }
 
                 let isDaemon = root.commandLine.lowercased().contains("language_server") || root.commandLine.lowercased().contains("--hub")
                 let isStarting = root.startedAt.map { Date().timeIntervalSince($0) < 8 } ?? false
@@ -280,7 +379,7 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                 } else if isDaemon {
                     evidence.append("State: Idle (language server daemon idling)")
                 } else {
-                    evidence.append("State: Unknown (no worker subprocesses or session metadata)")
+                    evidence.append("State: Unknown (bare process without worker subprocesses or session metadata)")
                 }
 
                 let stableID: String
@@ -312,55 +411,81 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                 sessions.append(session)
             }
 
-            let diagnostics = ProviderDiscoveryDiagnostics(
-                processesDetected: effectiveProcesses.count,
-                logicalSessions: sessions.count,
-                workspacesResolved: workspacesResolvedCount,
+            let mergedSessions = mergeWithStandaloneCLI(sessions: sessions, standalone: standaloneCLISessions)
+            let duration = Date().timeIntervalSince(startTime)
+            let diagnostics = computeDiagnostics(
+                mergedSessions: mergedSessions,
+                discoveredProcessCount: effectiveProcesses.count,
                 metadataStatus: metadataStatus,
                 metadataError: metadataError,
-                discoveryDuration: duration
+                duration: duration
             )
             let degradedAvail: ProviderAvailability = .degraded(reason: "Session metadata unavailable: \(metadataError ?? "database unavailable")")
             await storage.update(diagnostics, availability: degradedAvail)
 
-            let sessionsWithDiagnostics = sessions.map { s in
-                AgentSession(
-                    id: s.id,
-                    provider: s.provider,
-                    projectName: s.projectName,
-                    projectPath: s.projectPath,
-                    state: s.state,
-                    startedAt: s.startedAt,
-                    lastActivityAt: s.lastActivityAt,
-                    branch: s.branch,
-                    summary: s.summary,
-                    pid: s.pid,
-                    providerSessionID: s.providerSessionID,
-                    associatedProcesses: s.associatedProcesses,
-                    hostApp: s.hostApp,
-                    diagnostics: diagnostics,
-                    discoveryEvidence: s.discoveryEvidence
-                )
-            }
-
-            let finalSessions = mergeWithStandaloneCLI(sessions: sessionsWithDiagnostics, standalone: standaloneCLISessions)
-            return await storage.reconcile(newSessions: finalSessions, now: Date())
+            let finalSessions = attachDiagnostics(diagnostics, to: mergedSessions)
+            return await storage.reconcile(
+                newSessions: finalSessions,
+                now: Date(),
+                providerError: metadataError
+            )
         }
 
         // Clean idle when metadata is available and reports no active sessions
+        let mergedSessions = mergeWithStandaloneCLI(sessions: [], standalone: standaloneCLISessions)
         let duration = Date().timeIntervalSince(startTime)
-        let diagnostics = ProviderDiscoveryDiagnostics(
+        let diagnostics = computeDiagnostics(
+            mergedSessions: mergedSessions,
+            discoveredProcessCount: runningProcesses.count,
+            metadataStatus: metadataStatus,
+            metadataError: metadataError,
+            duration: duration
+        )
+        await storage.update(diagnostics, availability: .available)
+
+        let finalSessions = attachDiagnostics(diagnostics, to: mergedSessions)
+        return await storage.reconcile(newSessions: finalSessions, now: Date())
+    }
+
+    private func computeDiagnostics(
+        mergedSessions: [AgentSession],
+        discoveredProcessCount: Int,
+        metadataStatus: ProviderDiscoveryDiagnostics.MetadataStatus,
+        metadataError: String?,
+        duration: TimeInterval
+    ) -> ProviderDiscoveryDiagnostics {
+        let processCount = max(discoveredProcessCount, mergedSessions.reduce(0) { $0 + $1.processCount })
+        let workspacesResolved = mergedSessions.filter { $0.projectPath != nil }.count
+        return ProviderDiscoveryDiagnostics(
             processesDetected: processCount,
-            logicalSessions: 0,
-            workspacesResolved: 0,
+            logicalSessions: mergedSessions.count,
+            workspacesResolved: workspacesResolved,
             metadataStatus: metadataStatus,
             metadataError: metadataError,
             discoveryDuration: duration
         )
-        await storage.update(diagnostics, availability: .available)
+    }
 
-        let finalSessions = mergeWithStandaloneCLI(sessions: [], standalone: standaloneCLISessions)
-        return await storage.reconcile(newSessions: finalSessions, now: Date())
+    private func attachDiagnostics(_ diagnostics: ProviderDiscoveryDiagnostics, to sessions: [AgentSession]) -> [AgentSession] {
+        sessions.map { s in
+            AgentSession(
+                id: s.id,
+                provider: s.provider,
+                projectName: s.projectName,
+                projectPath: s.projectPath,
+                state: s.state,
+                startedAt: s.startedAt,
+                lastActivityAt: s.lastActivityAt,
+                branch: s.branch,
+                summary: s.summary,
+                pid: s.pid,
+                providerSessionID: s.providerSessionID,
+                associatedProcesses: s.associatedProcesses,
+                hostApp: s.hostApp,
+                diagnostics: diagnostics,
+                discoveryEvidence: s.discoveryEvidence
+            )
+        }
     }
 
     private func mergeWithStandaloneCLI(sessions: [AgentSession], standalone: [AgentSession]) -> [AgentSession] {

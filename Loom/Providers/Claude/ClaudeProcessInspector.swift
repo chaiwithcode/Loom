@@ -73,15 +73,10 @@ public final class DefaultClaudeProcessDiscoverer: ClaudeProcessDiscovering, Sen
     }
 
     public func discoverProcesses() async throws -> (processes: [AgentProcess], processTree: ProcessTree) {
-        let psOutput: String
-        do {
-            psOutput = try await executor.execute(
-                executablePath: psPath,
-                arguments: ["-ax", "-o", "pid=,ppid=,lstart=,command="]
-            )
-        } catch {
-            return (processes: [], processTree: ProcessTree(nodes: []))
-        }
+        let psOutput = try await executor.execute(
+            executablePath: psPath,
+            arguments: ["-ax", "-o", "pid=,ppid=,lstart=,command="]
+        )
 
         let nodes = ProcessTree.parsePsOutput(psOutput)
         let tree = ProcessTree(nodes: nodes)

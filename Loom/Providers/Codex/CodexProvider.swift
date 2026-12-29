@@ -31,8 +31,13 @@ public final class CodexProvider: AgentProvider, Sendable {
             diagnostics
         }
 
-        func reconcileSessions(newSessions: [AgentSession], now: Date) async -> [AgentSession] {
-            await reconciler.reconcile(newSessions: newSessions, now: now, providerTerminationReason: "process exited")
+        func reconcileSessions(newSessions: [AgentSession], now: Date, providerError: String? = nil) async -> [AgentSession] {
+            await reconciler.reconcile(
+                newSessions: newSessions,
+                now: now,
+                providerTerminationReason: "process exited",
+                providerError: providerError
+            )
         }
     }
     private let storage = DiagnosticsStorage()
@@ -101,7 +106,9 @@ public final class CodexProvider: AgentProvider, Sendable {
                 with: cliSnapshot.codexStatuses,
                 providerID: .codex,
                 includeModelInSummary: true,
-                appendUnmatchedLiveCLI: true
+                appendUnmatchedLiveCLI: false,
+                processTable: cliSnapshot.processTable,
+                t3RootPIDs: cliSnapshot.t3Result.rootT3PIDs
             )
         }
 
@@ -148,6 +155,10 @@ public final class CodexProvider: AgentProvider, Sendable {
             )
         }
 
-        return await storage.reconcileSessions(newSessions: sessionsWithDiagnostics, now: Date())
+        return await storage.reconcileSessions(
+            newSessions: sessionsWithDiagnostics,
+            now: Date(),
+            providerError: discoveryError
+        )
     }
 }

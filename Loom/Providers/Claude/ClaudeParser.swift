@@ -271,8 +271,9 @@ public struct ClaudeParser: Sendable {
             guard trimmed.hasPrefix("n") else { continue }
             let path = String(trimmed.dropFirst())
             guard path.hasSuffix(".jsonl") else { continue }
-            if path.contains(".claude") || path.contains("claude-code") || path.contains("projects") {
-                let url = URL(fileURLWithPath: path)
+            let url = URL(fileURLWithPath: path)
+            let components = url.pathComponents.map { $0.lowercased() }
+            if components.contains(".claude") || components.contains("claude-code") || components.contains("claude-code-sessions") {
                 if !results.contains(url) {
                     results.append(url)
                 }
@@ -344,8 +345,9 @@ public struct ClaudeParser: Sendable {
                     }
                 }
 
-                if !foundTool && stopReason == "end_turn" {
-                    pendingTail = (toolName: nil, toolCommand: nil, toolTarget: nil, isTurnComplete: true)
+                if !foundTool {
+                    // Stop falling back past the latest assistant turn (e.g. end_turn, max_tokens, or text-only turn)
+                    pendingTail = (toolName: nil, toolCommand: nil, toolTarget: nil, isTurnComplete: stopReason == "end_turn" || stopReason == "max_tokens")
                 }
             }
 
@@ -491,12 +493,17 @@ public struct ClaudeParser: Sendable {
         isStarting: Bool,
         isInteractive: Bool,
         tail: ClaudeTranscriptTail?,
-        hasTranscript: Bool
+        hasTranscript: Bool,
+        modifiedAt: Date? = nil,
+        now: Date = Date()
     ) -> AgentState {
         if hasChildWorkers {
             return .working
         }
         if tail?.toolName != nil {
+            if let modifiedAt, now.timeIntervalSince(modifiedAt) > 2.0 {
+                return .waiting
+            }
             return .working
         }
         if isStarting {

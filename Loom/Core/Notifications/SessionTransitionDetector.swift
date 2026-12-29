@@ -19,6 +19,7 @@ public final class SessionTransitionDetector: @unchecked Sendable {
 
     private var lastObservations: [String: Date] = [:]
     private var workingDurations: [String: TimeInterval] = [:]
+    private let terminalRetentionWindow: TimeInterval = 900
 
     public init() {}
 
@@ -26,7 +27,34 @@ public final class SessionTransitionDetector: @unchecked Sendable {
     public func observedWorkingDuration(for sessionID: String) -> TimeInterval {
         lock.lock()
         defer { lock.unlock() }
-        return workingDurations[sessionID] ?? 0
+        if let direct = workingDurations[sessionID] {
+            return direct
+        }
+        return workingDurations.first(where: { $0.key.hasSuffix(":\(sessionID)") })?.value ?? 0
+    }
+
+    /// Removes all tracked state for a provider (e.g. when disabled in Settings)
+    /// so disabling or re-enabling never emits false `.finished` transitions.
+    public func removeProvider(_ provider: ProviderID) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let keysToRemove = knownSessions.compactMap { key, session in
+            session.provider == provider ? key : nil
+        }
+        for key in keysToRemove {
+            knownSessions.removeValue(forKey: key)
+            lastObservations.removeValue(forKey: key)
+            workingDurations.removeValue(forKey: key)
+        }
+        let prefix = "\(provider.rawValue):"
+        for key in lastObservations.keys where key.hasPrefix(prefix) {
+            lastObservations.removeValue(forKey: key)
+        }
+        for key in workingDurations.keys where key.hasPrefix(prefix) {
+            workingDurations.removeValue(forKey: key)
+        }
+        seededProviders.remove(provider)
     }
 
     /// Explicitly pre-seeds known sessions (e.g. from prior cache or startup scan) without firing alerts.
@@ -34,9 +62,11 @@ public final class SessionTransitionDetector: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        let now = Date()
         for session in sessions {
-            knownSessions[session.id] = session
-            lastObservations[session.id] = Date()
+            let key = session.providerQualifiedId
+            knownSessions[key] = session
+            lastObservations[key] = now
             seededProviders.insert(session.provider)
         }
         if let provider {
@@ -61,11 +91,12 @@ public final class SessionTransitionDetector: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        // Deduplicate incoming sessions by logical session ID to prevent child worker double-reporting
+        // Deduplicate incoming sessions by providerQualifiedId so identical IDs across providers stay distinct
         var dedupedCurrent: [String: AgentSession] = [:]
         for session in currentSessions {
-            if dedupedCurrent[session.id] == nil {
-                dedupedCurrent[session.id] = session
+            let key = session.providerQualifiedId
+            if dedupedCurrent[key] == nil {
+                dedupedCurrent[key] = session
             }
         }
 
@@ -74,24 +105,24 @@ public final class SessionTransitionDetector: @unchecked Sendable {
         // Count only intervals bounded by two Working observations. Gaps caused by
         // failed/cancelled scans or long suspensions are not counted, nor is the final
         // unobserved interval. Ten minutes permits the longest supported refresh cadence.
-        for (id, session) in dedupedCurrent {
+        for (key, session) in dedupedCurrent {
             if !compromisedProviders.contains(session.provider),
-               session.state == .working, knownSessions[id]?.state == .working,
-               let prior = lastObservations[id], observedAt > prior,
+               session.state == .working, knownSessions[key]?.state == .working,
+               let prior = lastObservations[key], observedAt > prior,
                observedAt.timeIntervalSince(prior) <= 600 {
-                workingDurations[id, default: 0] += observedAt.timeIntervalSince(prior)
+                workingDurations[key, default: 0] += observedAt.timeIntervalSince(prior)
             }
-            lastObservations[id] = compromisedProviders.contains(session.provider)
+            lastObservations[key] = compromisedProviders.contains(session.provider)
                 ? nil : observedAt
         }
-        for id in lastObservations.keys where dedupedCurrent[id] == nil {
-            lastObservations.removeValue(forKey: id)
+        for key in Array(lastObservations.keys) where dedupedCurrent[key] == nil {
+            lastObservations.removeValue(forKey: key)
         }
 
         // On very first global scan, seed initial sessions from non-compromised providers without firing any notifications
         if !hasSeeded {
-            for (id, session) in dedupedCurrent where !compromisedProviders.contains(session.provider) {
-                knownSessions[id] = session
+            for (key, session) in dedupedCurrent where !compromisedProviders.contains(session.provider) {
+                knownSessions[key] = session
                 seededProviders.insert(session.provider)
             }
             hasSeeded = true
@@ -101,7 +132,7 @@ public final class SessionTransitionDetector: @unchecked Sendable {
         var events: [MonitoringEvent] = []
 
         // 1. Evaluate observed sessions against previously known states
-        for (id, session) in dedupedCurrent {
+        for (key, session) in dedupedCurrent {
             // Do not treat observations from failed/cancelled providers as lifecycle transitions
             if compromisedProviders.contains(session.provider) {
                 continue
@@ -109,13 +140,13 @@ public final class SessionTransitionDetector: @unchecked Sendable {
 
             // If this provider was never seeded before, seed it now without firing
             if !seededProviders.contains(session.provider) {
-                knownSessions[id] = session
+                knownSessions[key] = session
                 continue
             }
 
-            guard let previous = knownSessions[id] else {
+            guard let previous = knownSessions[key] else {
                 // Newly appeared session. Record initial state; transition is not yet confirmed.
-                knownSessions[id] = session
+                knownSessions[key] = session
                 continue
             }
 
@@ -154,7 +185,7 @@ public final class SessionTransitionDetector: @unchecked Sendable {
                 }
             }
 
-            knownSessions[id] = session
+            knownSessions[key] = session
         }
 
         // Mark all non-compromised providers present in the scan as seeded
@@ -163,8 +194,8 @@ public final class SessionTransitionDetector: @unchecked Sendable {
         }
 
         // 2. Check for departed sessions (previously tracked active sessions that are now missing)
-        for (id, previous) in knownSessions {
-            if dedupedCurrent[id] == nil {
+        for (key, previous) in Array(knownSessions) {
+            if dedupedCurrent[key] == nil {
                 let provider = previous.provider
 
                 // If the provider failed or cancelled discovery, do NOT assume departed sessions finished!
@@ -180,10 +211,10 @@ public final class SessionTransitionDetector: @unchecked Sendable {
                         projectPath: previous.projectPath,
                         state: .finished,
                         startedAt: previous.startedAt,
-                        lastActivityAt: Date(),
+                        lastActivityAt: observedAt,
                         branch: previous.branch,
                         summary: "Session departed: finished",
-                        pid: previous.pid,
+                        pid: nil,
                         providerSessionID: previous.providerSessionID,
                         associatedProcesses: [],
                         hostApp: previous.hostApp,
@@ -196,9 +227,23 @@ public final class SessionTransitionDetector: @unchecked Sendable {
                         fromState: previous.state,
                         toState: .finished
                     ))
-                    knownSessions[id] = finishedSession
+                    knownSessions[key] = finishedSession
+                } else if previous.state == .finished || previous.state == .failed {
+                    let terminatedAt = previous.lastActivityAt ?? previous.startedAt ?? observedAt
+                    if observedAt.timeIntervalSince(terminatedAt) >= terminalRetentionWindow {
+                        knownSessions.removeValue(forKey: key)
+                        workingDurations.removeValue(forKey: key)
+                    }
+                } else {
+                    knownSessions.removeValue(forKey: key)
+                    workingDurations.removeValue(forKey: key)
                 }
             }
+        }
+
+        // Prune orphaned working duration entries
+        for key in Array(workingDurations.keys) where knownSessions[key] == nil && dedupedCurrent[key] == nil {
+            workingDurations.removeValue(forKey: key)
         }
 
         return events

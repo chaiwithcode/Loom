@@ -594,15 +594,20 @@ final class CodexProviderTests: XCTestCase {
         }
 
         let discoverer = DefaultCodexProcessDiscoverer(executor: executor)
-        let (processes, tree) = try await discoverer.discoverProcesses()
-        XCTAssertTrue(processes.isEmpty, "Permission denied on /bin/ps must return empty processes rather than throwing")
-        XCTAssertTrue(tree.allNodes.isEmpty)
+        do {
+            _ = try await discoverer.discoverProcesses()
+            XCTFail("Permission denied on /bin/ps must throw rather than silently returning empty processes")
+        } catch let posixError as POSIXError {
+            XCTAssertEqual(posixError.code, .EPERM)
+        }
 
         let provider = CodexProvider(processDiscoverer: discoverer, gitResolver: MockGitResolver())
         let sessions = try await provider.discoverSessions()
         XCTAssertTrue(sessions.isEmpty)
         let diag = await provider.lastDiagnostics()
         XCTAssertEqual(diag?.processesDetected, 0)
+        XCTAssertEqual(diag?.metadataStatus, .unavailable)
+        XCTAssertNotNil(diag?.metadataError)
     }
 
     func testCodexProviderHandlesThrowingDiscovererGracefully() async throws {

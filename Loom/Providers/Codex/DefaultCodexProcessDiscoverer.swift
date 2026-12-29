@@ -53,18 +53,11 @@ public final class DefaultCodexProcessDiscoverer: CodexProcessDiscovering, Senda
     }
 
     public func discoverProcesses() async throws -> (processes: [AgentProcess], processTree: ProcessTree) {
-        // 1. Query running processes via /bin/ps with resilient error handling (e.g. sandbox EPERM)
-        let psOutput: String
-        do {
-            psOutput = try await executor.execute(
-                executablePath: psPath,
-                arguments: ["-ax", "-o", "pid=,ppid=,lstart=,command="]
-            )
-        } catch let posixError as POSIXError where posixError.code == .EPERM {
-            return (processes: [], processTree: ProcessTree(nodes: []))
-        } catch let nsError as NSError where nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EPERM) {
-            return (processes: [], processTree: ProcessTree(nodes: []))
-        }
+        // 1. Query running processes via /bin/ps; propagate errors (including EPERM) so callers can preserve prior state
+        let psOutput = try await executor.execute(
+            executablePath: psPath,
+            arguments: ["-ax", "-o", "pid=,ppid=,lstart=,command="]
+        )
 
         let nodes = ProcessTree.parsePsOutput(psOutput)
         let tree = ProcessTree(nodes: nodes)

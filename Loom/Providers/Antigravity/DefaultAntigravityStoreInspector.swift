@@ -48,33 +48,15 @@ public final class DefaultAntigravityStoreInspector: AntigravityStoreInspecting,
             let hasWAL = FileManager.default.fileExists(atPath: walURL.path)
 
             if hasWAL {
-                // 1. WAL is present: read directly with live WAL attachment so uncheckpointed WAL updates
-                // are immediately visible and session state never becomes stale.
-                if let directRecords = Self.tryQuery(url: standardizedURL, querySuffix: nil) {
-                    return directRecords
-                }
-
-                // 2. If direct query failed (e.g. SQLite lock contention/CANTOPEN on shared memory),
-                // copy both DB and -wal to a temporary snapshot to inspect uncheckpointed WAL data.
-                if let snapshotRecords = Self.readRecordsFromTemporarySnapshot(sourceURL: standardizedURL) {
-                    return snapshotRecords
-                }
-
-                // 3. Fallback to direct execution to throw diagnostic error if all attempts fail
-                return try Self.executeQuery(url: standardizedURL, querySuffix: nil)
+                // WAL is present: read directly in read-only mode so uncheckpointed WAL writes are visible.
+                // Never perform non-atomic DB+WAL temp copies.
+                return try Self.executeQuery(url: standardizedURL, querySuffix: "?mode=ro")
             } else {
-                // Absence of -wal is a normal, valid SQLite state (cleanly checkpointed or idle).
-                // Use immutable=1 mode=ro to inspect the main database normally without triggering
-                // SQLite's attempt to create/recover a missing -wal file in read-only mode (which causes CANTOPEN 14).
-                if let directRecords = Self.tryQuery(url: standardizedURL, querySuffix: "?mode=ro&immutable=1") {
+                // Try plain mode=ro first; fall back to immutable=1 only if no -wal file exists and
+                // SQLite cannot open a checkpointed read-only DB directory for -shm creation.
+                if let directRecords = Self.tryQuery(url: standardizedURL, querySuffix: "?mode=ro") {
                     return directRecords
                 }
-
-                // Fallback to snapshot copy if needed
-                if let snapshotRecords = Self.readRecordsFromTemporarySnapshot(sourceURL: standardizedURL) {
-                    return snapshotRecords
-                }
-
                 return try Self.executeQuery(url: standardizedURL, querySuffix: "?mode=ro&immutable=1")
             }
         }.value
@@ -111,52 +93,77 @@ public final class DefaultAntigravityStoreInspector: AntigravityStoreInspecting,
         return try readRecords(from: validDb)
     }
 
-    private static func readRecordsFromTemporarySnapshot(sourceURL: URL) -> [AntigravitySessionRecord]? {
-        let tempDir = FileManager.default.temporaryDirectory
-        let uuid = UUID().uuidString
-        let tempDBURL = tempDir.appendingPathComponent("loom_antigravity_\(uuid).db")
-        let tempWALURL = URL(fileURLWithPath: tempDBURL.path + "-wal")
-        let sourceWALURL = URL(fileURLWithPath: sourceURL.path + "-wal")
-
-        defer {
-            try? FileManager.default.removeItem(at: tempDBURL)
-            try? FileManager.default.removeItem(at: tempWALURL)
-        }
-
-        do {
-            try FileManager.default.copyItem(at: sourceURL, to: tempDBURL)
-            if FileManager.default.fileExists(atPath: sourceWALURL.path) {
-                try? FileManager.default.copyItem(at: sourceWALURL, to: tempWALURL)
-            }
-        } catch {
-            return nil
-        }
-
-        let hasSnapshotWAL = FileManager.default.fileExists(atPath: tempWALURL.path)
-        var db: OpaquePointer?
-        let openFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
-        let uri = hasSnapshotWAL
-            ? tempDBURL.standardizedFileURL.absoluteString
-            : "\(tempDBURL.standardizedFileURL.absoluteString)?mode=ro&immutable=1"
-        let status = sqlite3_open_v2(uri, &db, openFlags, nil)
-        guard status == SQLITE_OK, let validDb = db else {
-            if let db = db { sqlite3_close(db) }
-            return nil
-        }
-        defer { sqlite3_close(validDb) }
-
-        return try? readRecords(from: validDb)
-    }
-
     private static func readRecords(from validDb: OpaquePointer) throws -> [AntigravitySessionRecord] {
         // Set a busy timeout of 250ms to tolerate concurrent WAL writes from Antigravity
         sqlite3_busy_timeout(validDb, 250)
 
+        var columns = Set<String>()
+        var pragmaStmt: OpaquePointer?
+        let pragmaStatus = sqlite3_prepare_v2(validDb, "PRAGMA table_info(conversation_summaries);", -1, &pragmaStmt, nil)
+        guard pragmaStatus == SQLITE_OK, let validPragma = pragmaStmt else {
+            let errorMsg = String(cString: sqlite3_errmsg(validDb))
+            throw AntigravityStoreError.queryPrepareFailed(code: pragmaStatus, message: errorMsg)
+        }
+        while sqlite3_step(validPragma) == SQLITE_ROW {
+            if let nameCol = sqlite3_column_text(validPragma, 1) {
+                columns.insert(String(cString: nameCol))
+            }
+        }
+        sqlite3_finalize(validPragma)
+
+        guard !columns.isEmpty else {
+            var probeStmt: OpaquePointer?
+            let probeStatus = sqlite3_prepare_v2(validDb, "SELECT 1 FROM conversation_summaries LIMIT 1;", -1, &probeStmt, nil)
+            if let probeStmt {
+                sqlite3_finalize(probeStmt)
+            }
+            if probeStatus != SQLITE_OK {
+                let errorMsg = String(cString: sqlite3_errmsg(validDb))
+                throw AntigravityStoreError.queryPrepareFailed(code: probeStatus, message: errorMsg)
+            }
+            return []
+        }
+
+        guard columns.contains("conversation_id") else {
+            return []
+        }
+
+        let titleExpr = columns.contains("title") ? "title" : "''"
+        let workspaceExpr = columns.contains("workspace_uris") ? "workspace_uris" : "'[]'"
+        let statusExpr = columns.contains("status") ? "status" : "''"
+        let notFullyIdleExpr = columns.contains("not_fully_idle") ? "not_fully_idle" : "0"
+        let killedExpr = columns.contains("killed") ? "killed" : "0"
+        let lastUserInputExpr = columns.contains("last_user_input_time") ? "last_user_input_time" : "''"
+        let lastModifiedExpr = columns.contains("last_modified_time") ? "last_modified_time" : "''"
+        let hasWaitingExpr = columns.contains("has_waiting_steps") ? "has_waiting_steps" : "0"
+
+        var activePredicates: [String] = []
+        if columns.contains("status") {
+            activePredicates.append("status IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_WAITING', 'CASCADE_RUN_STATUS_USER_INPUT_REQUIRED', 'CASCADE_RUN_STATUS_ERROR', 'CASCADE_RUN_STATUS_FAILED')")
+        }
+        if columns.contains("not_fully_idle") {
+            activePredicates.append("not_fully_idle = 1")
+        }
+        if columns.contains("has_waiting_steps") {
+            activePredicates.append("has_waiting_steps = 1")
+        }
+
+        let whereFilter: String
+        let killedFilter = columns.contains("killed") ? "killed = 0" : "1 = 1"
+        if activePredicates.isEmpty {
+            whereFilter = killedFilter
+        } else {
+            whereFilter = "\(killedFilter) AND (\(activePredicates.joined(separator: " OR ")))"
+        }
+
+        let orderByClause = columns.contains("last_modified_time") ? "ORDER BY last_modified_time DESC" : ""
+
         let query = """
-        SELECT conversation_id, title, workspace_uris, status, not_fully_idle, killed, last_user_input_time, last_modified_time
+        SELECT conversation_id, \(titleExpr), \(workspaceExpr), \(statusExpr), \(notFullyIdleExpr), \(killedExpr), \(lastUserInputExpr), \(lastModifiedExpr), \(hasWaitingExpr)
         FROM conversation_summaries
-        WHERE killed = 0 AND (status = 'CASCADE_RUN_STATUS_RUNNING' OR not_fully_idle = 1)
-        ORDER BY last_modified_time DESC;
+        WHERE \(whereFilter)
+        \(orderByClause)
+        LIMIT 256;
         """
 
         var stmt: OpaquePointer?
@@ -183,6 +190,7 @@ public final class DefaultAntigravityStoreInspector: AntigravityStoreInspecting,
                 let killed = sqlite3_column_int(validStmt, 5) != 0
                 let lastUserInputTime = sqlite3_column_text(validStmt, 6).map { String(cString: $0) } ?? ""
                 let lastModifiedTime = sqlite3_column_text(validStmt, 7).map { String(cString: $0) } ?? ""
+                let hasWaitingSteps = sqlite3_column_int(validStmt, 8) != 0
 
                 guard !convId.isEmpty else { continue }
 
@@ -194,7 +202,8 @@ public final class DefaultAntigravityStoreInspector: AntigravityStoreInspecting,
                     notFullyIdle: notFullyIdle,
                     killed: killed,
                     lastUserInputTime: lastUserInputTime,
-                    lastModifiedTime: lastModifiedTime
+                    lastModifiedTime: lastModifiedTime,
+                    hasWaitingSteps: hasWaitingSteps
                 ))
             } else if stepStatus == SQLITE_DONE {
                 break

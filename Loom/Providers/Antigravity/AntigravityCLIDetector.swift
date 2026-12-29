@@ -137,14 +137,17 @@ public final class AntigravityCLIDetector: Sendable {
         processTable: [pid_t: MonitoredProcess],
         t3RootPIDs: Set<pid_t>
     ) -> [AgentSessionStatus] {
-        // 1. Match live `agy` or `antigravity` CLI processes (excluding GUI .app bundles)
+        // 1. Match live `agy`, `agy_*` (e.g. `agy_acp_server.par`), or `antigravity` CLI processes (excluding GUI .app bundles)
         let liveAgyProcs = processTable.values.filter { proc in
             let lowerName = proc.name.lowercased()
             let lowerPath = proc.executablePath.lowercased()
             guard !lowerPath.contains(".app/contents/") else { return false }
             return lowerName == "agy"
+                || lowerName.hasPrefix("agy_")
                 || lowerName == "antigravity"
                 || lowerPath.hasSuffix("/agy")
+                || lowerPath.contains("/agy_acp_server")
+                || lowerPath.contains("/antigravity-cli/")
                 || lowerPath.contains("antigravity-cli")
         }.sorted { $0.pid < $1.pid }
 
@@ -244,7 +247,7 @@ public final class AntigravityCLIDetector: Sendable {
             }()
 
             var state: AgentRunState = processTable.values.contains { $0.ppid == proc.pid } ? .working : .idle
-            var lastUpdated = Date()
+            var lastUpdated: Date? = proc.startedAt
             var detectedModel = configuredModel
 
             if let entry = transcriptEntry, let snapshot = reader.readSnapshot(at: entry.url) {
@@ -278,7 +281,8 @@ public final class AntigravityCLIDetector: Sendable {
                     modelName: detectedModel,
                     state: state,
                     tokenUsage: nil,
-                    lastUpdated: lastUpdated
+                    lastUpdated: lastUpdated,
+                    startedAt: proc.startedAt
                 )
             )
         }
@@ -331,9 +335,9 @@ public final class AntigravityCLIDetector: Sendable {
         let settingsURL = baseDirectory.appendingPathComponent("settings.json")
         guard let data = try? Data(contentsOf: settingsURL),
               let settings = try? JSONDecoder().decode(AntigravitySettingsFile.self, from: data) else {
-            return "gemini-3.8-flash"
+            return nil
         }
-        return settings.model ?? settings.defaultModel ?? "gemini-3.8-flash"
+        return settings.model ?? settings.defaultModel
     }
 
     public func findRecentBrainTranscripts(maxConversations: Int = 8) -> [(uuid: String, url: URL, mtime: Date)] {

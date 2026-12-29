@@ -70,11 +70,13 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
 
     public var hasWarning: Bool {
         guard isEnabled else { return false }
+        let metadataUnavailable = diagnostics?.metadataStatus == .unavailable
         if providerID == .antigravity && usage == nil && Self.isAntigravityNotRunningMessage(usageErrorMessage) {
-            return errorMessage != nil || !availability.isAvailable
+            return errorMessage != nil || !availability.isAvailable || metadataUnavailable
         }
         return errorMessage != nil ||
         !availability.isAvailable ||
+        metadataUnavailable ||
         usageErrorMessage != nil ||
         (usage?.isStale ?? false) ||
         usage?.errorMessage != nil
@@ -317,6 +319,7 @@ public final class SessionStore {
 
     private var needsSubsequentLivenessRefresh: Bool = false
     private var needsSubsequentQuotaRefresh: Bool = false
+    internal var lastPublishedWidgetSnapshot: LoomWidgetSnapshot? = nil
 
     @ObservationIgnored
     nonisolated(unsafe) private var wakeObserver: (any NSObjectProtocol)?
@@ -456,6 +459,7 @@ public final class SessionStore {
                 providerSnapshots[index].availability = .unavailable(reason: "Monitoring disabled")
                 providerSnapshots[index].diagnostics = nil
                 providerSnapshots[index].waitingObservedSince = [:]
+                transitionDetector.removeProvider(id)
             } else if isNowEnabled && !wasEnabled {
                 // Newly re-enabled: increment generation, mark unknown, queue refresh
                 providerGenerations[id, default: 0] += 1
@@ -747,8 +751,12 @@ public final class SessionStore {
 
                 if result.isCancelled {
                     cancelledProviders.insert(result.providerID)
-                } else if result.sessionError != nil {
-                    failedProviders.insert(result.providerID)
+                } else if result.sessionError != nil || !result.availability.isAvailable {
+                    if case .unknown = result.availability, result.sessionError == nil {
+                        // Unknown initial availability is not a failure
+                    } else {
+                        failedProviders.insert(result.providerID)
+                    }
                 }
 
                 self.applyLivenessResult(result)
@@ -761,18 +769,20 @@ public final class SessionStore {
                 self.settings?.recordDiscoveredSessions(current.map(\.id))
             }
 
+            let observedNow = nowProvider()
             // Evaluate state transitions and route to onMonitoringEvent hook
             let events = self.transitionDetector.detectTransitions(
                 currentSessions: current,
                 failedProviders: failedProviders,
-                cancelledProviders: cancelledProviders
+                cancelledProviders: cancelledProviders,
+                observedAt: observedNow
             )
             for event in events {
                 self.onMonitoringEvent?(event)
             }
         }
 
-        lastLivenessRefreshedAt = Date()
+        lastLivenessRefreshedAt = nowProvider()
         publishWidgetSnapshot()
     }
 
@@ -889,7 +899,7 @@ public final class SessionStore {
             }
         }
 
-        lastQuotaRefreshedAt = Date()
+        lastQuotaRefreshedAt = nowProvider()
         publishWidgetSnapshot()
     }
 
@@ -904,6 +914,17 @@ public final class SessionStore {
         snapshot.diagnostics = (result.isCancelled || result.sessionError != nil)
             ? (result.diagnostics ?? snapshot.diagnostics)
             : (result.diagnostics ?? result.sessions.first?.diagnostics)
+        if !result.isCancelled, let existingDiag = snapshot.diagnostics, existingDiag.lastDiscoveryAt == nil {
+            snapshot.diagnostics = ProviderDiscoveryDiagnostics(
+                processesDetected: existingDiag.processesDetected,
+                logicalSessions: existingDiag.logicalSessions,
+                workspacesResolved: existingDiag.workspacesResolved,
+                metadataStatus: existingDiag.metadataStatus,
+                metadataError: existingDiag.metadataError,
+                discoveryDuration: existingDiag.discoveryDuration,
+                lastDiscoveryAt: nowProvider()
+            )
+        }
         snapshot.isRefreshing = false
 
         if result.isCancelled {
@@ -953,7 +974,7 @@ public final class SessionStore {
                             projectPath: s.projectPath,
                             state: .idle,
                             startedAt: s.startedAt,
-                            lastActivityAt: Date(),
+                            lastActivityAt: s.lastActivityAt,
                             branch: s.branch,
                             summary: reason,
                             pid: s.pid,
@@ -1018,7 +1039,7 @@ public final class SessionStore {
     /// Measures and updates local agent storage overview asynchronously on a utility task.
     public func refreshStorage(force: Bool = false) async {
         if isStorageScanning && !force { return }
-        if !force, let lastScanned = storageOverview?.scannedAt, Date().timeIntervalSince(lastScanned) < 30 {
+        if !force, let lastScanned = storageOverview?.scannedAt, nowProvider().timeIntervalSince(lastScanned) < 30 {
             return
         }
 

@@ -14,14 +14,20 @@ public final class T3CodeProvider: AgentProvider, Sendable {
 
     private actor DiagnosticsStorage {
         var diagnostics: ProviderDiscoveryDiagnostics?
+        var availabilityOverride: ProviderAvailability = .available
         private let reconciler = SessionLifecycleReconciler()
 
-        func updateDiagnostics(_ diag: ProviderDiscoveryDiagnostics?) {
+        func updateDiagnostics(_ diag: ProviderDiscoveryDiagnostics?, availability: ProviderAvailability = .available) {
             diagnostics = diag
+            availabilityOverride = availability
         }
 
         func getDiagnostics() -> ProviderDiscoveryDiagnostics? {
             diagnostics
+        }
+
+        func getAvailability() -> ProviderAvailability {
+            availabilityOverride
         }
 
         func reconcileSessions(
@@ -40,13 +46,18 @@ public final class T3CodeProvider: AgentProvider, Sendable {
 
     private let storage = DiagnosticsStorage()
     private let customDetector: T3CodeDetector?
+    private let processTableProvider: (@Sendable () -> [pid_t: MonitoredProcess])?
 
-    public init(detector: T3CodeDetector? = nil) {
+    public init(
+        detector: T3CodeDetector? = nil,
+        processTableProvider: (@Sendable () -> [pid_t: MonitoredProcess])? = nil
+    ) {
         self.customDetector = detector
+        self.processTableProvider = processTableProvider
     }
 
     public func availability() async -> ProviderAvailability {
-        return .available
+        await storage.getAvailability()
     }
 
     public func fetchUsage() async throws -> ProviderUsageSnapshot? {
@@ -61,14 +72,16 @@ public final class T3CodeProvider: AgentProvider, Sendable {
         let startTime = Date()
         let t3Result: T3CodeDetector.DetectionResult
         let allOrchestratedChildren: [AgentSessionStatus]
+        let processTable: [pid_t: MonitoredProcess]
 
         if let customDetector {
-            let scanner = ProcessTreeScanner()
-            let table = scanner.scanProcessTable()
+            let table = processTableProvider?() ?? ProcessTreeScanner().scanProcessTable()
+            processTable = table
             t3Result = await customDetector.detect(processTable: table)
             allOrchestratedChildren = []
         } else {
             let cache = await SharedCLIDiscoveryCache.shared.snapshot()
+            processTable = cache.processTable
             t3Result = cache.t3Result
             allOrchestratedChildren = (cache.codexStatuses + cache.claudeStatuses + cache.antigravityStatuses)
                 .filter { $0.surface == .t3Orchestrated && $0.state != .inactive }
@@ -78,7 +91,8 @@ public final class T3CodeProvider: AgentProvider, Sendable {
         return await buildSessions(
             t3Result: t3Result,
             orchestratedChildren: allOrchestratedChildren,
-            duration: duration
+            duration: duration,
+            processTable: processTable
         )
     }
 
@@ -88,7 +102,29 @@ public final class T3CodeProvider: AgentProvider, Sendable {
               trimmed != "/" else {
             return nil
         }
-        return URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        let normalized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        guard normalized != "/" && normalized != homePath else {
+            return nil
+        }
+        return normalized
+    }
+
+    private static func isProviderCompatible(threadProviderHint: String?, childProvider: AgentProviderKind) -> Bool {
+        guard let raw = threadProviderHint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else {
+            return true
+        }
+        switch childProvider {
+        case .codex:
+            return raw.contains("codex") || raw.contains("openai")
+        case .claudeCode:
+            return raw.contains("claude") || raw.contains("anthropic")
+        case .antigravity:
+            return raw.contains("antigravity") || raw.contains("agy") || raw.contains("gemini")
+        case .t3Code:
+            return true
+        }
     }
 
     private static func normalizedChildSessionID(_ rawID: String) -> String {
@@ -98,10 +134,16 @@ public final class T3CodeProvider: AgentProvider, Sendable {
     func buildSessions(
         t3Result: T3CodeDetector.DetectionResult,
         orchestratedChildren: [AgentSessionStatus],
-        duration: TimeInterval
+        duration: TimeInterval,
+        processTable: [pid_t: MonitoredProcess] = [:]
     ) async -> [AgentSession] {
-        let activeT3Sessions = t3Result.sessions.filter {
-            $0.state == .working || $0.state == .awaitingApproval
+        // Deduplicate active T3 sessions by thread ID
+        var seenThreadIDs = Set<String>()
+        var activeT3Sessions: [AgentSessionStatus] = []
+        for session in t3Result.sessions where session.state == .working || session.state == .awaitingApproval {
+            if seenThreadIDs.insert(session.id).inserted {
+                activeT3Sessions.append(session)
+            }
         }
         let liveChildren = orchestratedChildren.filter {
             $0.surface == .t3Orchestrated && $0.state != .inactive
@@ -115,16 +157,22 @@ public final class T3CodeProvider: AgentProvider, Sendable {
             }
         }
 
-        // Match each orchestrated child to at most one active thread by unique workspace
+        // Match each orchestrated child to at most one active thread by unique workspace and compatible provider
         var matchedChildrenByThread: [Int: [AgentSessionStatus]] = [:]
         var standaloneChildren: [AgentSessionStatus] = []
 
         for child in liveChildren {
             if let childWorkspace = Self.normalizedWorkspacePath(child.workspacePath),
-               let wsMatches = threadIndicesByWorkspace[childWorkspace],
-               wsMatches.count == 1 {
-                matchedChildrenByThread[wsMatches[0], default: []].append(child)
-                continue
+               let wsMatches = threadIndicesByWorkspace[childWorkspace] {
+                let compatibleMatches = wsMatches.filter { idx in
+                    let threadID = activeT3Sessions[idx].id
+                    let hint = t3Result.providerBySessionID[threadID]
+                    return Self.isProviderCompatible(threadProviderHint: hint, childProvider: child.provider)
+                }
+                if compatibleMatches.count == 1 {
+                    matchedChildrenByThread[compatibleMatches[0], default: []].append(child)
+                    continue
+                }
             }
 
             // Require an actual live process PID to surface an unmatched standalone child
@@ -150,7 +198,10 @@ public final class T3CodeProvider: AgentProvider, Sendable {
             metadataError: t3Result.metadataError,
             discoveryDuration: duration
         )
-        await storage.updateDiagnostics(diagnostics)
+        let effectiveAvailability: ProviderAvailability = t3Result.metadataStatus == .unavailable
+            ? .degraded(reason: t3Result.metadataError ?? "T3 Code thread metadata unavailable")
+            : .available
+        await storage.updateDiagnostics(diagnostics, availability: effectiveAvailability)
 
         for (index, t3Session) in activeT3Sessions.enumerated() {
             let matchingChildren = matchedChildrenByThread[index] ?? []
@@ -177,6 +228,10 @@ public final class T3CodeProvider: AgentProvider, Sendable {
                 )
             }()
 
+            let latestUpdated = ([t3Session.lastUpdated] + matchingChildren.map(\.lastUpdated))
+                .compactMap { $0 }
+                .max()
+
             let effectiveStatus = AgentSessionStatus(
                 id: t3Session.id,
                 provider: .t3Code,
@@ -189,7 +244,8 @@ public final class T3CodeProvider: AgentProvider, Sendable {
                 modelName: t3Session.modelName ?? matchingChildren.compactMap(\.modelName).first,
                 state: effectiveState,
                 tokenUsage: aggregatedTokens,
-                lastUpdated: max(t3Session.lastUpdated, matchingChildren.map(\.lastUpdated).max() ?? t3Session.lastUpdated)
+                lastUpdated: latestUpdated,
+                startedAt: t3Session.startedAt ?? matchingChildren.compactMap(\.startedAt).min()
             )
 
             mappedSessions.append(
@@ -197,7 +253,8 @@ public final class T3CodeProvider: AgentProvider, Sendable {
                     effectiveStatus,
                     providerID: .t3Code,
                     orchestratedChildren: matchingChildren,
-                    diagnostics: diagnostics
+                    diagnostics: diagnostics,
+                    processTable: processTable
                 )
             )
         }
@@ -216,14 +273,16 @@ public final class T3CodeProvider: AgentProvider, Sendable {
                 modelName: child.modelName,
                 state: child.state,
                 tokenUsage: child.tokenUsage,
-                lastUpdated: child.lastUpdated
+                lastUpdated: child.lastUpdated,
+                startedAt: child.startedAt
             )
             mappedSessions.append(
                 SharedCLIDiscoveryCache.toAgentSession(
                     standaloneChild,
                     providerID: .t3Code,
                     orchestratedChildren: [],
-                    diagnostics: diagnostics
+                    diagnostics: diagnostics,
+                    processTable: processTable
                 )
             )
         }

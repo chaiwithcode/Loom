@@ -167,7 +167,10 @@ public final class ClaudeCodeDetector: Sendable {
                     guard let fileCWD = candidate.parsed.cwd else { return false }
                     guard Self.normalizePath(fileCWD) == norm else { return false }
                     if norm == homePath {
-                        return candidate.snapshot.modifiedAt >= recentThreshold
+                        guard candidate.snapshot.modifiedAt >= recentThreshold else { return false }
+                    }
+                    if let startedAt = proc.startedAt {
+                        return candidate.snapshot.modifiedAt >= startedAt.addingTimeInterval(-5.0)
                     }
                     return true
                 }
@@ -215,7 +218,7 @@ public final class ClaudeCodeDetector: Sendable {
                     modelName: matchingFile?.parsed.model,
                     state: state,
                     tokenUsage: matchingFile?.parsed.deduplicatedUsage,
-                    lastUpdated: matchingFile?.snapshot.modifiedAt ?? Date(),
+                    lastUpdated: matchingFile?.snapshot.modifiedAt ?? proc.startedAt,
                     startedAt: proc.startedAt
                 )
             )

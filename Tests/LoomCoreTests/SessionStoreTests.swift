@@ -1280,7 +1280,12 @@ final class SessionStoreTests: XCTestCase {
 
         let erroredSnap = store.snapshot(for: .codex)
         XCTAssertEqual(erroredSnap?.errorMessage, "Temporary read failure")
-        XCTAssertEqual(erroredSnap?.diagnostics, initialDiagnostics)
+        XCTAssertEqual(erroredSnap?.diagnostics?.processesDetected, initialDiagnostics.processesDetected)
+        XCTAssertEqual(erroredSnap?.diagnostics?.logicalSessions, initialDiagnostics.logicalSessions)
+        XCTAssertEqual(erroredSnap?.diagnostics?.workspacesResolved, initialDiagnostics.workspacesResolved)
+        XCTAssertEqual(erroredSnap?.diagnostics?.metadataStatus, initialDiagnostics.metadataStatus)
+        XCTAssertEqual(erroredSnap?.diagnostics?.discoveryDuration, initialDiagnostics.discoveryDuration)
+        XCTAssertNotNil(erroredSnap?.diagnostics?.lastDiscoveryAt)
         XCTAssertEqual(erroredSnap?.sessions.count, 1)
         XCTAssertEqual(erroredSnap?.sessions.first?.state, .unknown)
         XCTAssertEqual(erroredSnap?.sessions.first?.lastActivityAt, t0)
