@@ -172,11 +172,11 @@ struct LoomApp: App {
         _store = State(initialValue: initialStore)
         _settings = State(initialValue: initialSettings)
 
-        DockController.shared.configure(settings: initialSettings, store: initialStore) { [weak initialStore] in
+        DockController.shared.configure(settings: initialSettings, store: initialStore, onRefresh: { [weak initialStore] in
             Task { @MainActor in
                 await initialStore?.refresh()
             }
-        }
+        })
 
         coordinator.configure(settings: initialSettings, store: initialStore)
         coordinator.onDeepLink = { payload in

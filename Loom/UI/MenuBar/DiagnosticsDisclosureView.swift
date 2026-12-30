@@ -58,6 +58,7 @@ public struct DiagnosticsDisclosureView: View {
                     Circle()
                         .fill(Color.orange)
                         .frame(width: 6, height: 6)
+                        .accessibilityLabel("Has warnings or errors")
                 }
 
                 Spacer(minLength: 0)
@@ -237,28 +238,27 @@ public struct DiagnosticsDisclosureView: View {
 
     // MARK: - Sanitization
 
+    private static let credentialRegexes: [NSRegularExpression] = [
+        #"sk-[A-Za-z0-9_-]{8,}"#,
+        #"Bearer\s+[A-Za-z0-9._-]+"#,
+        #"token=[A-Za-z0-9._-]+"#,
+        #"key=[A-Za-z0-9._-]+"#
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: .caseInsensitive) }
+
     public static func sanitizeErrorMessage(_ text: String, hidePaths: Bool) -> String {
         var sanitized = text
 
         // Redact potential access tokens or bearer credentials
-        let patterns = [
-            #"sk-[A-Za-z0-9_-]{8,}"#,
-            #"Bearer\s+[A-Za-z0-9._-]+"#,
-            #"token=[A-Za-z0-9._-]+"#,
-            #"key=[A-Za-z0-9._-]+"#
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
-                sanitized = regex.stringByReplacingMatches(
-                    in: sanitized,
-                    range: NSRange(sanitized.startIndex..., in: sanitized),
-                    withTemplate: "[redacted]"
-                )
-            }
+        for regex in credentialRegexes {
+            sanitized = regex.stringByReplacingMatches(
+                in: sanitized,
+                range: NSRange(sanitized.startIndex..., in: sanitized),
+                withTemplate: "[redacted]"
+            )
         }
 
         if hidePaths {
-            if sanitized.contains("/") || sanitized.contains("~") {
+            if LoomSettings.containsPath(sanitized) {
                 return "Error details sanitized by privacy setting"
             }
         } else {

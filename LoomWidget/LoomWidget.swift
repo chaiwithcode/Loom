@@ -110,7 +110,7 @@ private struct WidgetLargeQuotaRow: View {
 
     private var cached: Bool {
         provider.usageStatus == .stale || entry.snapshot?.isStale(at: entry.date) == true
-            || entry.date.timeIntervalSince(window.observedAt) > 900
+            || entry.date.timeIntervalSince(window.observedAt) > LoomWidgetSnapshot.staleThresholdSeconds
     }
 
     private var resetText: String {
@@ -160,6 +160,7 @@ private struct WidgetDataNotice: View {
             Text(title).font(.system(size: 13, weight: .medium))
             Text("Open Loom to update.").font(.system(size: 11)).foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .combine)
     }
     private var title: String {
         switch result {
@@ -177,13 +178,18 @@ struct LoomSmallWidgetView: View {
         VStack(alignment: .leading, spacing: 4) {
             WidgetHeader()
             if let snapshot = entry.snapshot {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(snapshot.activeSessionCount)").font(.system(size: 28, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    Text("active").font(.system(size: 12)).foregroundStyle(.secondary)
+                let snapshotState = snapshot.state(at: entry.date)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(snapshot.activeSessionCount)").font(.system(size: 28, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("active").font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                    Text("\(snapshot.totalSessionCount) \(snapshot.totalSessionCount == 1 ? "session" : "sessions") tracked")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                Text("\(snapshot.totalSessionCount) sessions tracked")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
                 let selection = LoomWidgetSnapshot.selectProviders(snapshot.providers, maxCount: 4)
                 let compact = selection.displayed.count > 3 || selection.overflowCount > 0
@@ -192,24 +198,55 @@ struct LoomSmallWidgetView: View {
                         HStack(spacing: 4) {
                             Text(provider.displayName).lineLimit(1).layoutPriority(1)
                             if provider.needsAttention {
-                                Circle().fill(.orange).frame(width: 4, height: 4).accessibilityLabel("Needs attention")
+                                Circle().fill(.orange).frame(width: 4, height: 4).accessibilityHidden(true)
                             }
                             Spacer(minLength: 2)
                             Text(provider.isEnabled ? "\(provider.sessionCount)" : "Off")
-                                .monospacedDigit().foregroundStyle(.secondary)
-                        }.font(.system(size: compact ? 10 : 11))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .font(.system(size: compact ? 10 : 11))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(provider.displayName), \(provider.isEnabled ? "\(provider.sessionCount) \(provider.sessionCount == 1 ? "session" : "sessions")" : "monitoring off")\(provider.needsAttention ? ", needs attention" : "")")
                     }
                     if selection.overflowCount > 0 {
-                        Text("+\(selection.overflowCount) more")
+                        Text("+\(selection.overflowCount) more \(selection.overflowCount == 1 ? "provider" : "providers")")
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(selection.overflowHasAttention ? Color.orange : Color.secondary)
                             .lineLimit(1)
                     }
                 }
                 if snapshot.isStale(at: entry.date) {
-                    Label("Open Loom to update", systemImage: "clock").font(.system(size: 10)).foregroundStyle(.secondary)
+                    if snapshot.attentionSessionCount > 0 {
+                        Text("\(LoomWidgetSnapshot.formatAttentionCount(snapshot.attentionSessionCount)) · saved")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                    } else {
+                        Label {
+                            Text("Saved data")
+                        } icon: {
+                            Image(systemName: "clock").accessibilityHidden(true)
+                        }
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    }
+                } else if snapshotState == .allDisabled {
+                    Text("All monitoring off")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 } else if snapshot.attentionSessionCount > 0 {
-                    Text("\(snapshot.attentionSessionCount) need attention").font(.system(size: 10)).foregroundStyle(.orange)
+                    Text(LoomWidgetSnapshot.formatAttentionCount(snapshot.attentionSessionCount))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                } else if snapshotState == .degraded {
+                    Text(snapshot.statusMessage ?? "Degraded")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
                 }
             } else {
                 Spacer(minLength: 0)
@@ -229,15 +266,41 @@ struct LoomMediumWidgetView: View {
                 WidgetHeader()
                 Spacer(minLength: 0)
                 if let snapshot = entry.snapshot {
-                    Text("\(snapshot.activeSessionCount)")
-                        .font(.system(size: 36, weight: .semibold, design: .rounded)).monospacedDigit()
-                    Text("Active sessions").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text("\(snapshot.totalSessionCount) tracked").font(.system(size: 11)).foregroundStyle(.secondary)
+                    let snapshotState = snapshot.state(at: entry.date)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(snapshot.activeSessionCount)")
+                            .font(.system(size: 36, weight: .semibold, design: .rounded)).monospacedDigit()
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("Active sessions").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text("\(snapshot.totalSessionCount) tracked").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
                     Spacer(minLength: 0)
                     if snapshot.isStale(at: entry.date) {
-                        Label("Needs update", systemImage: "clock").foregroundStyle(.secondary)
+                        if snapshot.attentionSessionCount > 0 {
+                            Text("\(LoomWidgetSnapshot.formatAttentionCount(snapshot.attentionSessionCount)) · saved")
+                                .foregroundStyle(.orange)
+                                .lineLimit(1)
+                        } else {
+                            Label {
+                                Text("Saved data")
+                            } icon: {
+                                Image(systemName: "clock").accessibilityHidden(true)
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                    } else if snapshotState == .allDisabled {
+                        Text("All monitoring off")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     } else if snapshot.attentionSessionCount > 0 {
-                        Text("\(snapshot.attentionSessionCount) need attention").foregroundStyle(.orange)
+                        Text(LoomWidgetSnapshot.formatAttentionCount(snapshot.attentionSessionCount))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                    } else if snapshotState == .degraded {
+                        Text(snapshot.statusMessage ?? "Degraded")
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
                     }
                     (Text("Updated ") + Text(snapshot.timestamp, style: .time)).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.85)
@@ -254,22 +317,27 @@ struct LoomMediumWidgetView: View {
                         Link(destination: URL(string: "loom://provider/\(provider.id)")!) {
                             VStack(alignment: .leading, spacing: compact ? 2 : 5) {
                                 HStack(spacing: 3) {
-                                    Text(provider.displayName).fontWeight(.medium).layoutPriority(1)
+                                    Text(provider.displayName).fontWeight(.medium).lineLimit(1).layoutPriority(1)
                                     if provider.needsAttention {
-                                        Circle().fill(.orange).frame(width: 5, height: 5).accessibilityLabel("Needs attention")
+                                        Circle().fill(.orange).frame(width: 5, height: 5).accessibilityHidden(true)
                                     }
                                     Spacer(minLength: 0)
                                     Text(provider.isEnabled ? "\(provider.sessionCount) \(provider.sessionCount == 1 ? "session" : "sessions")" : "Off")
-                                        .foregroundStyle(.secondary).monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }.font(.system(size: compact ? 11 : 12))
                                 if let window = provider.usage?.windows?.first,
                                    let percent = window.percentRemaining, provider.isEnabled {
                                     let cached = snapshot.isStale(at: entry.date) || provider.usageStatus == .stale
-                                        || entry.date.timeIntervalSince(window.observedAt) > 900
+                                        || entry.date.timeIntervalSince(window.observedAt) > LoomWidgetSnapshot.staleThresholdSeconds
                                     HStack(spacing: 6) {
                                         RemainingBar(percent: percent, cached: cached, height: compact ? 3 : 4)
                                         Text("\(window.compactLabel) · \(percent)% left").font(.system(size: compact ? 9 : 10)).monospacedDigit()
-                                            .foregroundStyle(WidgetQuotaPresentation.color(percent: percent, cached: cached)).lineLimit(1).layoutPriority(1)
+                                            .foregroundStyle(WidgetQuotaPresentation.color(percent: percent, cached: cached))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .layoutPriority(1)
                                     }
                                     if cached { Text("Saved data").font(.system(size: 9)).foregroundStyle(.secondary) }
                                 } else {
@@ -278,6 +346,7 @@ struct LoomMediumWidgetView: View {
                                         .font(.system(size: compact ? 9 : 10)).foregroundStyle(.secondary)
                                 }
                             }
+                            .accessibilityElement(children: .combine)
                         }.buttonStyle(.plain)
                     }
                     if selection.overflowCount > 0 {
@@ -372,20 +441,23 @@ struct LoomQuotaWidgetView: View {
     @Environment(\.widgetFamily) var family
     var aggregateTitle = "Quotas"
 
-    private var canonicalOrder: [String] { ["codex", "claude", "antigravity"] }
-
     private var visibleProviders: [ProviderWidgetSummary] {
         guard let snapshot = entry.snapshot else { return [] }
-        let sorted = snapshot.providers.sorted { p1, p2 in
-            let idx1 = canonicalOrder.firstIndex(of: p1.id) ?? 99
-            let idx2 = canonicalOrder.firstIndex(of: p2.id) ?? 99
-            return idx1 < idx2
-        }
+        let ordered = snapshot.providers
         if entry.providerID == "all" || entry.providerID.isEmpty {
-            return sorted.filter { $0.isEnabled && $0.usageStatus != .unsupported }
+            return ordered.filter { $0.isEnabled && $0.usageStatus != .unsupported }
         } else {
-            return sorted.filter { $0.id == entry.providerID }
+            return ordered.filter { $0.id == entry.providerID }
         }
+    }
+
+    private var emptyProvidersTitle: String {
+        guard let snapshot = entry.snapshot else { return "No providers enabled" }
+        let enabled = snapshot.providers.filter(\.isEnabled)
+        if enabled.isEmpty {
+            return "No providers enabled"
+        }
+        return "Enabled providers don’t support quotas"
     }
 
     private var headerTitle: String {
@@ -418,13 +490,14 @@ struct LoomQuotaWidgetView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     WidgetHeader(title: aggregateTitle)
                     Spacer(minLength: 0)
-                    Text("No supported quota providers enabled")
+                    Text(emptyProvidersTitle)
                         .font(.system(size: 13, weight: .medium))
-                    Text("Enable providers in Loom Settings.")
+                    Text("Open Loom Settings to manage providers.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 }
+                .accessibilityElement(children: .combine)
             } else {
                 switch family {
                 case .systemMedium:
@@ -517,7 +590,7 @@ struct LoomQuotaWidgetView: View {
                 }
             }
             if selection.overflowCount > 0 {
-                Text("+\(selection.overflowCount) more")
+                Text("+\(selection.overflowCount) more \(selection.overflowCount == 1 ? "provider" : "providers")")
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(selection.overflowHasAttention ? Color.orange : Color.secondary)
                     .lineLimit(1)
@@ -528,7 +601,7 @@ struct LoomQuotaWidgetView: View {
 
     private func smallQuotaWindowPill(_ window: WidgetQuotaWindow, provider: ProviderWidgetSummary) -> some View {
         let cached = provider.usageStatus == .stale || entry.snapshot?.isStale(at: entry.date) == true
-            || entry.date.timeIntervalSince(window.observedAt) > 900
+            || entry.date.timeIntervalSince(window.observedAt) > LoomWidgetSnapshot.staleThresholdSeconds
         return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(window.compactLabel)
@@ -541,10 +614,12 @@ struct LoomQuotaWidgetView: View {
                         .font(WidgetQuotaTypography.smallMultiPercentage)
                         .foregroundStyle(WidgetQuotaPresentation.color(percent: percent, cached: cached))
                         .monospacedDigit()
+                        .fixedSize(horizontal: true, vertical: false)
                 } else {
                     Text("—")
                         .font(WidgetQuotaTypography.smallMultiPercentage)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             if let percent = window.percentRemaining {
@@ -554,9 +629,16 @@ struct LoomQuotaWidgetView: View {
                     .fill(.secondary.opacity(0.18))
                     .frame(height: 3)
             }
+            if cached {
+                Text("Saved")
+                    .font(.system(size: 8, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+        .accessibilityValue(cached ? "Saved data" : "")
     }
 
     private func mediumQuotaView(_ providers: [ProviderWidgetSummary]) -> some View {
@@ -565,7 +647,7 @@ struct LoomQuotaWidgetView: View {
             HStack(alignment: .firstTextBaseline) {
                 WidgetHeader(title: headerTitle)
                 if selection.overflowCount > 0 {
-                    Text("+\(selection.overflowCount) more")
+                    Text("+\(selection.overflowCount) more \(selection.overflowCount == 1 ? "provider" : "providers")")
                         .font(.system(size: 9, weight: .medium))
                         .foregroundStyle(selection.overflowHasAttention ? Color.orange : Color.secondary)
                         .lineLimit(1)
@@ -586,9 +668,13 @@ struct LoomQuotaWidgetView: View {
                 Spacer(minLength: 0)
                 if let snapshot = entry.snapshot {
                     if snapshot.isStale(at: entry.date) {
-                        Label("Saved data", systemImage: "clock")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                        Label {
+                            Text("Saved data")
+                        } icon: {
+                            Image(systemName: "clock").accessibilityHidden(true)
+                        }
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
                     } else {
                         (Text("Updated ") + Text(snapshot.timestamp, style: .time))
                             .font(.system(size: 10))
@@ -621,23 +707,28 @@ struct LoomQuotaWidgetView: View {
                 HStack(spacing: 4) {
                     Text(provider.displayName)
                         .font(WidgetQuotaTypography.largeProviderName)
+                        .lineLimit(1)
                     Spacer(minLength: 0)
                     if !provider.isEnabled {
                         Text("Monitoring off")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
                     } else if provider.usageStatus == .unsupported {
                         Text("Quota not supported")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
                     } else if provider.usageStatus == .unavailable {
                         Text("Quota unavailable")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
                     } else if provider.usageStatus == .stale || (entry.snapshot?.isStale(at: entry.date) == true) {
                         Text("Saved data")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
 
@@ -646,11 +737,11 @@ struct LoomQuotaWidgetView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 } else if provider.usageStatus == .unsupported {
-                    Text("Quota not supported for this provider.")
+                    Text("Local quota telemetry is unavailable for this provider.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 } else if provider.usageStatus == .unavailable {
-                    Text("Quota unavailable. Open Loom to update.")
+                    Text("Open Loom to refresh quota data.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 } else {
@@ -689,7 +780,7 @@ struct LoomQuotaWidgetView: View {
 
     private func quotaWindow(_ window: WidgetQuotaWindow, provider: ProviderWidgetSummary) -> some View {
         let cached = provider.usageStatus == .stale || entry.snapshot?.isStale(at: entry.date) == true
-            || entry.date.timeIntervalSince(window.observedAt) > 900
+            || entry.date.timeIntervalSince(window.observedAt) > LoomWidgetSnapshot.staleThresholdSeconds
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(window.label)
@@ -702,7 +793,7 @@ struct LoomQuotaWidgetView: View {
                     .font(WidgetQuotaTypography.smallSinglePercentage)
                     .foregroundStyle(WidgetQuotaPresentation.color(percent: window.percentRemaining, cached: cached))
                     .monospacedDigit()
-                    .fixedSize()
+                    .fixedSize(horizontal: true, vertical: false)
             }
             if let percent = window.percentRemaining {
                 RemainingBar(percent: percent, cached: cached, height: 4)
@@ -710,6 +801,7 @@ struct LoomQuotaWidgetView: View {
             if cached {
                 HStack(spacing: 3) {
                     Image(systemName: "clock")
+                        .accessibilityHidden(true)
                     Text("Saved ") + Text(window.observedAt, style: .relative) + Text(" ago")
                 }
                 .font(WidgetQuotaTypography.smallSingleReset)
@@ -834,7 +926,7 @@ struct LoomUsageOverviewMediumColumn: View {
 
     private func compactRow(_ window: WidgetQuotaWindow) -> some View {
         let cached = provider.usageStatus == .stale || entry.snapshot?.isStale(at: entry.date) == true
-            || entry.date.timeIntervalSince(window.observedAt) > 900
+            || entry.date.timeIntervalSince(window.observedAt) > LoomWidgetSnapshot.staleThresholdSeconds
         return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(window.compactLabel)
@@ -847,10 +939,12 @@ struct LoomUsageOverviewMediumColumn: View {
                         .font(WidgetQuotaTypography.mediumPercentage)
                         .foregroundStyle(WidgetQuotaPresentation.color(percent: percent, cached: cached))
                         .monospacedDigit()
+                        .fixedSize(horizontal: true, vertical: false)
                 } else {
                     Text("Unavailable")
                         .font(WidgetQuotaTypography.mediumReset)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             if let percent = window.percentRemaining {
@@ -888,19 +982,34 @@ struct LoomUsageOverviewMediumView: View {
             if let snapshot = entry.snapshot {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("\(snapshot.activeSessionCount)")
-                            .font(.system(size: 28, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                        Text("active sessions").font(.system(size: 10))
-                        Text("\(snapshot.totalSessionCount) tracked")
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(snapshot.activeSessionCount)")
+                                .font(.system(size: 28, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text("active sessions").font(.system(size: 10))
+                            Text("\(snapshot.totalSessionCount) tracked")
+                                .font(.system(size: 10)).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
                         Spacer(minLength: 0)
                         if snapshot.isStale(at: entry.date) {
-                            Label("Saved data", systemImage: "clock")
+                            if snapshot.attentionSessionCount > 0 {
+                                Text("\(LoomWidgetSnapshot.formatAttentionCount(snapshot.attentionSessionCount)) · saved")
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(1)
+                            } else {
+                                Label {
+                                    Text("Saved data")
+                                } icon: {
+                                    Image(systemName: "clock").accessibilityHidden(true)
+                                }
                                 .foregroundStyle(.secondary)
+                            }
                         } else if snapshot.attentionSessionCount > 0 {
-                            Text("\(snapshot.attentionSessionCount) need attention")
+                            Text(LoomWidgetSnapshot.formatAttentionCount(snapshot.attentionSessionCount))
                                 .foregroundStyle(.orange)
+                                .lineLimit(1)
                         }
                     }
                     .font(.system(size: 9))
@@ -910,7 +1019,7 @@ struct LoomUsageOverviewMediumView: View {
                     let selection = LoomWidgetSnapshot.selectProviders(providers, maxCount: 3)
                     VStack(alignment: .leading, spacing: 9) {
                         if selection.displayed.isEmpty {
-                            Text("No supported quota providers enabled")
+                            Text(snapshot.providers.contains(where: \.isEnabled) ? "Enabled providers don’t support quotas" : "No providers enabled")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         }
@@ -942,7 +1051,7 @@ struct LoomUsageOverviewMediumView: View {
                 ($0.percentRemaining ?? 100) < ($1.percentRemaining ?? 100)
             }
         let cached = provider.usageStatus == .stale || entry.snapshot?.isStale(at: entry.date) == true
-            || window.map { entry.date.timeIntervalSince($0.observedAt) > 900 } == true
+            || window.map { entry.date.timeIntervalSince($0.observedAt) > LoomWidgetSnapshot.staleThresholdSeconds } == true
         return Link(destination: URL(string: "loom://provider/\(provider.id)")!) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
@@ -962,6 +1071,7 @@ struct LoomUsageOverviewMediumView: View {
                         .lineLimit(1)
                 }
             }
+            .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
     }

@@ -79,6 +79,7 @@ public struct SettingsView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(tab.rawValue)
+                            .accessibilityAddTraits(selectedTab == tab ? [.isSelected] : [])
                             .accessibilityValue(selectedTab == tab ? "Selected" : "")
                             .accessibilityIdentifier("settings-tab-\(tab.rawValue.lowercased())")
                         }
@@ -86,6 +87,15 @@ public struct SettingsView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 10)
                     .padding(.bottom, 8)
+                    .focusable(true)
+                    .onKeyPress(.leftArrow) {
+                        stepSelectedTab(by: -1)
+                        return .handled
+                    }
+                    .onKeyPress(.rightArrow) {
+                        stepSelectedTab(by: 1)
+                        return .handled
+                    }
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Settings Section")
                     .accessibilityIdentifier("picker-settings-tabs")
@@ -126,6 +136,13 @@ public struct SettingsView: View {
         }
         .frame(minWidth: 640, idealWidth: 660, minHeight: 460, idealHeight: 710)
     }
+
+    private func stepSelectedTab(by offset: Int) {
+        let tabs = SettingsTab.allCases
+        guard let index = tabs.firstIndex(of: selectedTab) else { return }
+        let nextIndex = (index + offset + tabs.count) % tabs.count
+        selectedTab = tabs[nextIndex]
+    }
 }
 
 public struct SettingsFooterView: View {
@@ -153,6 +170,7 @@ public struct SettingsFooterView: View {
 private struct GeneralSettingsTab: View {
     @Bindable var settings: LoomSettings
     let store: SessionStore?
+    @State private var showingResetConfirmation = false
 
     private var hasAvailableProviders: Bool {
         store?.providerSnapshots.contains(where: { $0.availability.isAvailable }) ?? false
@@ -233,12 +251,24 @@ private struct GeneralSettingsTab: View {
             HStack {
                 Spacer()
                 Button("Restore Defaults") {
-                    settings.resetToDefaults()
+                    showingResetConfirmation = true
                 }
                 .accessibilityIdentifier("button-restore-defaults")
                 .accessibilityLabel("Restore Defaults")
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
+                .confirmationDialog(
+                    "Restore Default Settings?",
+                    isPresented: $showingResetConfirmation,
+                    titleVisibility: .visible
+                ) {
+                    Button("Restore Defaults", role: .destructive) {
+                        settings.resetToDefaults()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This resets settings across all tabs (General, Providers, Sessions, Notifications, and Privacy) back to their defaults.")
+                }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
@@ -257,7 +287,6 @@ private struct ProvidersSettingsTab: View {
     let store: SessionStore?
     let focusedProviderID: ProviderID?
     @State private var targetedProviderID: ProviderID? = nil
-    @AppStorage("com.loom.defaultToAllProviders") private var defaultToAllProviders: Bool = false
 
     private var supportedProviders: [ProviderRowItem] {
         let supported = settings.orderedProviderIDs
@@ -275,13 +304,13 @@ private struct ProvidersSettingsTab: View {
                     Text("Default Provider")
                     Spacer(minLength: 16)
                     Picker("Default Provider", selection: Binding<ProviderID?>(
-                        get: { defaultToAllProviders ? nil : settings.defaultProviderID },
+                        get: { settings.defaultToAllProviders ? nil : settings.defaultProviderID },
                         set: { newValue in
                             if let newValue {
-                                defaultToAllProviders = false
+                                settings.defaultToAllProviders = false
                                 settings.defaultProviderID = newValue
                             } else {
-                                defaultToAllProviders = true
+                                settings.defaultToAllProviders = true
                             }
                         }
                     )) {
@@ -325,6 +354,7 @@ private struct ProvidersSettingsTab: View {
                 .frame(width: 16, height: 24)
                 .contentShape(Rectangle())
                 .help("Drag to reorder")
+                .accessibilityHidden(true)
 
             ProviderIconView(providerID: item.id, size: 18)
 
@@ -333,6 +363,7 @@ private struct ProvidersSettingsTab: View {
                     Circle()
                         .fill(statusColor(for: item.snapshot, isEnabled: isEnabled))
                         .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
 
                     Text(item.displayName)
                         .font(.body)
@@ -417,6 +448,8 @@ private struct ProvidersSettingsTab: View {
                 settings.moveProvider(fromOffsets: IndexSet(integer: index), toOffset: index + 2)
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(item.displayName)
         .accessibilityIdentifier("provider-row-\(item.id.rawValue)")
     }
 
@@ -446,7 +479,7 @@ private struct ProvidersSettingsTab: View {
         }
         if snapshot.isRefreshing { return "Checking…" }
         if let err = snapshot.errorMessage {
-            if settings.hideProjectPaths && (err.contains("/") || err.contains("~")) {
+            if settings.hideProjectPaths && LoomSettings.containsPath(err) {
                 return "Error (details hidden by privacy setting)"
             }
             return err.hasPrefix("Error") ? err : "Error: \(err)"
@@ -456,17 +489,17 @@ private struct ProvidersSettingsTab: View {
             let count = snapshot.sessions.count
             return "\(count) \(count == 1 ? "session" : "sessions")"
         case .degraded(let reason):
-            if settings.hideProjectPaths && (reason.contains("/") || reason.contains("~")) {
+            if settings.hideProjectPaths && LoomSettings.containsPath(reason) {
                 return "Degraded (details hidden by privacy setting)"
             }
             return reason.hasPrefix("Degraded") ? reason : "Degraded: \(reason)"
         case .error(let reason):
-            if settings.hideProjectPaths && (reason.contains("/") || reason.contains("~")) {
+            if settings.hideProjectPaths && LoomSettings.containsPath(reason) {
                 return "Error (details hidden by privacy setting)"
             }
             return reason.hasPrefix("Error") ? reason : "Error: \(reason)"
         case .unavailable(let reason):
-            if settings.hideProjectPaths && (reason.contains("/") || reason.contains("~")) {
+            if settings.hideProjectPaths && LoomSettings.containsPath(reason) {
                 return "Unavailable"
             }
             return reason
@@ -527,7 +560,7 @@ private struct PrivacySettingsTab: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Hide project paths")
                             .font(.body)
-                        Text("Omit filesystem paths and free-form evidence from the menu bar interface.")
+                        Text("Omit filesystem paths, branch names, and free-form evidence across Loom.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -538,7 +571,7 @@ private struct PrivacySettingsTab: View {
                 .accessibilityLabel("Hide project paths")
                 .padding(.vertical, 4)
 
-                Text("When enabled, project names containing full directory paths are trimmed to their folder name, repository path rows and process command lines are hidden, and error details containing path structures are omitted. Reveal in Finder actions continue to open the actual folder.")
+                Text("When enabled, project names containing full directory paths are trimmed to their folder name across the menu bar popover, notifications, widgets, and copied metadata. Repository path rows, branch names, process command lines, and error details containing paths are hidden. Reveal in Finder actions continue to open the actual folder.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -588,16 +621,31 @@ private struct AboutSettingsTab: View {
             }
 
             SettingsSection("Open Source") {
-                HStack(spacing: 16) {
-                    Link("Source Code", destination: LoomSettings.gitHubRepoURL)
-                    Spacer(minLength: 0)
-                    Link("Star on GitHub", destination: LoomSettings.gitHubRepoURL)
-                    Spacer(minLength: 0)
-                    Link("Release Notes", destination: URL(string: "https://github.com/chaiwithcode/Loom/releases")!)
-                    Spacer(minLength: 0)
-                    Link("Report an Issue", destination: URL(string: "https://github.com/chaiwithcode/Loom/issues")!)
-                    Spacer(minLength: 0)
-                    Link("MIT License", destination: URL(string: "https://github.com/chaiwithcode/Loom/blob/main/LICENSE")!)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        Link("Source Code", destination: LoomSettings.gitHubRepoURL)
+                        Spacer(minLength: 0)
+                        Link("Star on GitHub", destination: LoomSettings.gitHubRepoURL)
+                        Spacer(minLength: 0)
+                        Link("Release Notes", destination: URL(string: "https://github.com/chaiwithcode/Loom/releases")!)
+                        Spacer(minLength: 0)
+                        Link("Report an Issue", destination: URL(string: "https://github.com/chaiwithcode/Loom/issues")!)
+                        Spacer(minLength: 0)
+                        Link("MIT License", destination: URL(string: "https://github.com/chaiwithcode/Loom/blob/main/LICENSE")!)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 16) {
+                            Link("Source Code", destination: LoomSettings.gitHubRepoURL)
+                            Link("Star on GitHub", destination: LoomSettings.gitHubRepoURL)
+                            Link("Release Notes", destination: URL(string: "https://github.com/chaiwithcode/Loom/releases")!)
+                        }
+                        HStack(spacing: 16) {
+                            Link("Report an Issue", destination: URL(string: "https://github.com/chaiwithcode/Loom/issues")!)
+                            Link("MIT License", destination: URL(string: "https://github.com/chaiwithcode/Loom/blob/main/LICENSE")!)
+                        }
+                    }
                 }
                 .font(.callout)
                 .buttonStyle(.link)

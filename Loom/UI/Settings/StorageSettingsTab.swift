@@ -14,6 +14,7 @@ struct StorageSettingsTab: View {
     let hidePaths: Bool
     var orderedProviderIDs: [ProviderID]? = nil
     @State private var measurements: [ProviderID: [StorageMeasurement]] = [:]
+    @State private var failedProviderIDs: Set<ProviderID> = []
     @State private var scanning = false
     @State private var scannedAt: Date?
     @State private var scanID = UUID()
@@ -64,7 +65,10 @@ struct StorageSettingsTab: View {
                                     if item.status == .complete || item.status == .partial {
                                         Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: item.location.url.path) } label: {
                                             Image(systemName: "folder")
-                                        }.buttonStyle(.borderless).help("Reveal folder in Finder")
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help("Reveal folder in Finder")
+                                        .accessibilityLabel("Reveal \(item.location.label) in Finder")
                                     }
                                 }
                                 if !hidePaths {
@@ -77,6 +81,8 @@ struct StorageSettingsTab: View {
                             Text("Some folders could not be fully measured. Totals are partial; symbolic links are skipped.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
+                    } else if failedProviderIDs.contains(provider.id) {
+                        Text("Measurement failed").foregroundStyle(.red)
                     } else {
                         Text(scanning ? "Measuring…" : "Not measured").foregroundStyle(.secondary)
                     }
@@ -98,15 +104,22 @@ struct StorageSettingsTab: View {
 
     @MainActor private func scan() async {
         scanning = true
+        failedProviderIDs = []
         defer { scanning = false }
-        for provider in providers {
+        for provider in sortedProviders {
             let locations = provider.locations
             let worker = Task.detached(priority: .utility) { try StorageScanner().measure(locations) }
-            let result = await withTaskCancellationHandler {
-                try? await worker.value
-            } onCancel: { worker.cancel() }
-            guard !Task.isCancelled else { return }
-            if let result { measurements[provider.id] = result }
+            do {
+                let result = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: { worker.cancel() }
+                guard !Task.isCancelled else { return }
+                measurements[provider.id] = result
+                failedProviderIDs.remove(provider.id)
+            } catch {
+                guard !Task.isCancelled else { return }
+                failedProviderIDs.insert(provider.id)
+            }
         }
         scannedAt = Date()
     }

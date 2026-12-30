@@ -70,7 +70,7 @@ public enum SessionFilterEngine {
         }
 
         // Match against branch name
-        if let branch = session.branch, branch.lowercased().contains(q) {
+        if !hideProjectPaths, let branch = session.branch, branch.lowercased().contains(q) {
             return true
         }
 
@@ -129,6 +129,51 @@ public enum SessionFilterEngine {
     ) -> [AgentSession] {
         sessions.filter { matches(session: $0, query: query, filter: filter, hideProjectPaths: hideProjectPaths) }
     }
+
+    /// Single-pass evaluation returning both per-criterion counts and filtered matches for the active criterion.
+    public static func evaluate(
+        _ sessions: [AgentSession],
+        query: String,
+        filter: SessionFilterCriterion,
+        hideProjectPaths: Bool = false
+    ) -> (counts: [SessionFilterCriterion: Int], matches: [AgentSession]) {
+        var counts: [SessionFilterCriterion: Int] = [
+            .all: 0,
+            .needsAttention: 0,
+            .working: 0,
+            .recent: 0
+        ]
+        var matchesList: [AgentSession] = []
+        matchesList.reserveCapacity(sessions.count)
+
+        for session in sessions {
+            guard matches(session: session, query: query, filter: .all, hideProjectPaths: hideProjectPaths) else {
+                continue
+            }
+            counts[.all, default: 0] += 1
+
+            let matchesFilter: Bool
+            switch session.state {
+            case .waiting, .failed:
+                counts[.needsAttention, default: 0] += 1
+                matchesFilter = (filter == .all || filter == .needsAttention)
+            case .working, .starting:
+                counts[.working, default: 0] += 1
+                matchesFilter = (filter == .all || filter == .working)
+            case .finished:
+                counts[.recent, default: 0] += 1
+                matchesFilter = (filter == .all || filter == .recent)
+            default:
+                matchesFilter = (filter == .all)
+            }
+
+            if matchesFilter {
+                matchesList.append(session)
+            }
+        }
+
+        return (counts: counts, matches: matchesList)
+    }
 }
 
 // MARK: - Privacy Quick Action Toggle
@@ -180,10 +225,16 @@ public struct SessionFilterBar: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
 
                     TextField("Search project, branch, host, ID…", text: $searchText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
+                        .onExitCommand {
+                            if !searchText.isEmpty {
+                                searchText = ""
+                            }
+                        }
                         .accessibilityIdentifier("session-search-field")
 
                     if !searchText.isEmpty {
@@ -271,8 +322,16 @@ public struct SessionFilterBar: View {
             .foregroundStyle(isSelected ? Color.primary : Color.secondary)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(criterion.displayName) filter, \(count ?? 0) sessions")
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityLabel(filterPillAccessibilityLabel(for: criterion, count: count))
         .accessibilityIdentifier("session-filter-\(criterion.rawValue)")
+    }
+
+    private func filterPillAccessibilityLabel(for criterion: SessionFilterCriterion, count: Int?) -> String {
+        guard let count else {
+            return "\(criterion.displayName) filter"
+        }
+        return "\(criterion.displayName) filter, \(count) \(count == 1 ? "session" : "sessions")"
     }
 }
 

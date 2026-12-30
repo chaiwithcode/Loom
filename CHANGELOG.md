@@ -5,6 +5,20 @@ All notable changes to Loom are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-30
+
+### Fixed
+- **Privacy-Mode Branch Search Leak**: Guarded branch matching in `SessionFilterEngine` when **Hide project paths** is enabled; reused `LoomSettings.containsPath(_:)` across `SettingsView`, `ProviderSectionView`, `DiagnosticsDisclosureView`, and `NotificationPolicy`, and sanitized quota `bucket` labels.
+- **Widget & Deep-Link Navigation**: Added `loom://quotas` handling (`showUsage`), routed `loom://provider/<id>` to the Usage window (with clear disabled/unsupported messaging and `"Open Settings…"`), made `loom://open` open a visible surface when `showInDock == false`, and added `"Open Settings…"` alongside `"Close"` on `"Session not found"`.
+- **Quota Alert Deduplication & Copy**: Single drop from `>15%` straight to `<=5%` emits only `.fivePercent` while recording both dedup keys; passed deterministic notification identifiers into `UNUserNotificationCenter`; updated copy to `"is at or below"`; checked authorization and submission success before marking the GitHub star reminder sent.
+- **Default "All" Mode Clarity & Selection Sync**: Added compact provider headers (`showsHeader: true`) in All mode, kept degraded/errored 0-session providers visible when unfiltered, synced pill selection with `resolvedSelectedProviderID`, restored the reachable `"Open <App>"` empty-provider button, showed the `"Unknown means…"` footnote in All mode, and disambiguated same-name repositories via `PathDisambiguationHelper`.
+- **Cross-Surface Consistency & Widgets**: Styled `.failed` rows in red (distinct from orange `.waiting`), aligned staleness threshold (`900s`) and `"Saved data"` wording/muted bar fill across Menu Bar and Widgets, unified session counting and singular/plural `"1 needs attention"` grammar, preserved user provider order in quota widgets, added visible/VoiceOver `"Saved"` cues on small multi-provider quota pills, kept attention counts visible alongside stale indicators, surfaced `.allDisabled`/`.degraded` status messages, and clarified `"+N more provider(s)"` overflow copy.
+
+### Improved
+- **Accessibility & Keyboard Support**: Consolidated mode-aware Menu Bar VoiceOver labels (fixing `.failed` mislabeled as `"waiting"` and duplicate counts), added `.isSelected` and arrow-key switching to Settings tabs, added dynamic privacy toggle VO label, wired `⌘R` on Refresh and `Escape` to clear search, disabled hidden `ZStack` tab controls, fixed shadowed waiting row VoiceOver labels, combined widget VO elements, hid decorative icons/dots/handles, added Storage Finder reveal VO labels + per-provider failure state, added `"Clear History"` with confirmation and `didBecomeActive` permission refresh in Notifications settings, moved `"Minimum working time"` under `"Session finished"`, and added a `"Restore Defaults"` confirmation dialog.
+- **Layout & Lightweight Performance**: Added `ViewThatFits` / horizontal scroll fallback for narrow 320pt provider pills, truncation/compression bounds on branches/action buttons/reset strings/widget counts, adaptive About links, single-pass `SessionFilterEngine.evaluate`, paused hidden-tab `TimelineView`s, static `DateFormatter` & regex caching, and cached `NSWorkspace`/`FileManager` checks in `SessionActionsView`.
+- **Settings**: Moved `defaultToAllProviders` onto `LoomSettings` (persisted under `"com.loom.defaultToAllProviders"` and reset by **Restore Defaults**).
+
 ## [2.3.0] - 2026-12-30
 
 ### Added

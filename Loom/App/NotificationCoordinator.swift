@@ -65,6 +65,7 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
     private weak var store: SessionStore?
     private var settings: LoomSettings?
     private var observationTask: Task<Void, Never>?
+    private var isSchedulingGitHubStarReminder = false
 
     public let historyStore: NotificationHistoryStore
     public let quotaEvaluator: QuotaThresholdEvaluator
@@ -178,15 +179,17 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
     public func checkAndScheduleGitHubStarReminder() {
         guard let settings else { return }
         guard !settings.hasSentGitHubStarNotification else { return }
+        guard !isSchedulingGitHubStarReminder else { return }
         let hasAvailableProviders = store?.enabledSnapshots.isEmpty == false
         guard settings.isEligibleForGitHubStarPrompt(hasAvailableProviders: hasAvailableProviders) else { return }
 
-        settings.hasSentGitHubStarNotification = true
-
+        isSchedulingGitHubStarReminder = true
         Task { @MainActor in
+            defer { self.isSchedulingGitHubStarReminder = false }
             setupCategories()
             let status = await checkAuthorizationStatus()
             guard status == .authorized || status == .provisional else { return }
+            guard let settings = self.settings, !settings.hasSentGitHubStarNotification else { return }
 
             let content = UNMutableNotificationContent()
             content.title = "Support Loom on GitHub ⭐"
@@ -207,7 +210,12 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
                 trigger: nil
             )
 
-            try? await center.add(request)
+            do {
+                try await center.add(request)
+                settings.hasSentGitHubStarNotification = true
+            } catch {
+                // Leave flag unset so delivery can be retried on a later check.
+            }
         }
     }
 
@@ -380,11 +388,12 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
             return
         }
 
-        let formatted = policy.formatNotification(for: event)
+        let sanitizedEvent = policy.sanitize(event: event)
+        let formatted = policy.formatNotification(for: sanitizedEvent)
         let targetTab: String
         let sessionID: String?
 
-        switch event {
+        switch sanitizedEvent {
         case .quotaThresholdCrossed, .quotaReplenished:
             targetTab = "usage"
             sessionID = nil
@@ -392,6 +401,8 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
             targetTab = "sessions"
             sessionID = session.id
         }
+
+        let notificationID = QuotaThresholdEvaluator.notificationIdentifier(for: event) ?? UUID().uuidString
 
         Task { @MainActor in
             try? await self.postNotification(
@@ -401,7 +412,8 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
                 targetTab: targetTab,
                 providerID: formatted.provider,
                 sessionID: sessionID,
-                eventType: formatted.eventType
+                eventType: formatted.eventType,
+                identifier: notificationID
             )
         }
     }

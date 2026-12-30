@@ -83,6 +83,7 @@
 		D00000000000000000000063 /* WorkspaceKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000062 /* WorkspaceKey.swift */; };
 		D00000000000000000000065 /* PhaseBDiscoveryRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000064 /* PhaseBDiscoveryRegressionTests.swift */; };
 		D00000000000000000000067 /* PhaseCDiscoveryAndPerfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000066 /* PhaseCDiscoveryAndPerfTests.swift */; };
+		D00000000000000000000069 /* V240UXAndConsistencyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000068 /* V240UXAndConsistencyTests.swift */; };
 		A00000000000000000000124 /* ClaudeTranscriptInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000125 /* ClaudeTranscriptInspector.swift */; };
 		A00000000000000000000126 /* ClaudeProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000127 /* ClaudeProvider.swift */; };
 		A00000000000000000000128 /* ClaudeProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000129 /* ClaudeProviderTests.swift */; };
@@ -261,6 +262,7 @@
 		D00000000000000000000062 /* WorkspaceKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceKey.swift; sourceTree = "<group>"; };
 		D00000000000000000000064 /* PhaseBDiscoveryRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhaseBDiscoveryRegressionTests.swift; sourceTree = "<group>"; };
 		D00000000000000000000066 /* PhaseCDiscoveryAndPerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhaseCDiscoveryAndPerfTests.swift; sourceTree = "<group>"; };
+		D00000000000000000000068 /* V240UXAndConsistencyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V240UXAndConsistencyTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000125 /* ClaudeTranscriptInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeTranscriptInspector.swift; sourceTree = "<group>"; };
 		A00000000000000000000127 /* ClaudeProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeProvider.swift; sourceTree = "<group>"; };
 		A00000000000000000000129 /* ClaudeProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeProviderTests.swift; sourceTree = "<group>"; };
@@ -534,6 +536,7 @@
 				A00000000000000000000133 /* AppVersionTests.swift */,
 				D00000000000000000000064 /* PhaseBDiscoveryRegressionTests.swift */,
 				D00000000000000000000066 /* PhaseCDiscoveryAndPerfTests.swift */,
+				D00000000000000000000068 /* V240UXAndConsistencyTests.swift */,
 				A00000000000000000000147 /* SharedAppGroupTests.swift */,
 				A00000000000000000000185 /* ProviderPresentationTests.swift */,
 			);
@@ -938,6 +941,7 @@
 				A00000000000000000000088 /* SessionStoreTests.swift in Sources */,
 				D00000000000000000000065 /* PhaseBDiscoveryRegressionTests.swift in Sources */,
 				D00000000000000000000067 /* PhaseCDiscoveryAndPerfTests.swift in Sources */,
+				D00000000000000000000069 /* V240UXAndConsistencyTests.swift in Sources */,
 				A000000000000000000000A6 /* CodexProviderTests.swift in Sources */,
 				A000000000000000000000B6 /* AntigravityProviderTests.swift in Sources */,
 				A000000000000000000000A9 /* UsageEngineTests.swift in Sources */,
@@ -1192,7 +1196,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = K9UNF256S9;
 				ENABLE_HARDENED_RUNTIME = NO;
@@ -1210,7 +1214,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.3.0;
+				MARKETING_VERSION = 2.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chaiwithcode.loom;
 				PRODUCT_NAME = Loom;
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1226,7 +1230,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = K9UNF256S9;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1244,7 +1248,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.3.0;
+				MARKETING_VERSION = 2.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chaiwithcode.loom;
 				PRODUCT_NAME = Loom;
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1344,7 +1348,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = K9UNF256S9;
 				ENABLE_HARDENED_RUNTIME = NO;
@@ -1360,7 +1364,7 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MARKETING_VERSION = 2.3.0;
+				MARKETING_VERSION = 2.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chaiwithcode.loom.widget;
 				PRODUCT_NAME = LoomWidgetExtension;
 				SKIP_INSTALL = YES;
@@ -1377,7 +1381,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = K9UNF256S9;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1393,7 +1397,7 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MARKETING_VERSION = 2.3.0;
+				MARKETING_VERSION = 2.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.chaiwithcode.loom.widget;
 				PRODUCT_NAME = LoomWidgetExtension;
 				SKIP_INSTALL = YES;

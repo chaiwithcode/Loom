@@ -40,8 +40,16 @@ public struct MenuBarRootView: View {
         self.settings = settings
         self._selectedTab = State(initialValue: isUsageExpanded ? .usage : .agents)
         self._expandedSessionIds = State(initialValue: expandedSessionIds)
-        self._selectedProviderID = State(initialValue: selectedProviderID)
-        self._isAllProvidersSelected = State(initialValue: selectedProviderID == nil)
+        if let selectedProviderID {
+            self._selectedProviderID = State(initialValue: selectedProviderID)
+            self._isAllProvidersSelected = State(initialValue: false)
+        } else if let settings, !settings.defaultToAllProviders {
+            self._selectedProviderID = State(initialValue: settings.defaultProviderID)
+            self._isAllProvidersSelected = State(initialValue: false)
+        } else {
+            self._selectedProviderID = State(initialValue: nil)
+            self._isAllProvidersSelected = State(initialValue: true)
+        }
         self._searchText = State(initialValue: initialSearchText)
         self._selectedFilter = State(initialValue: initialFilter)
     }
@@ -64,20 +72,8 @@ public struct MenuBarRootView: View {
         return enabled.first?.id
     }
 
-    private var allFilteredSessions: [AgentSession] {
-        store.enabledSnapshots.flatMap { filteredSessions(for: $0) }
-    }
-
-    private var allFilterCounts: [SessionFilterCriterion: Int] {
-        let eligible = allFilteredSessions
-        return Dictionary(uniqueKeysWithValues: SessionFilterCriterion.allCases.map { criterion in
-            (criterion, SessionFilterEngine.filterSessions(
-                eligible,
-                query: searchText,
-                filter: criterion,
-                hideProjectPaths: settings?.hideProjectPaths ?? false
-            ).count)
-        })
+    private var isUnfiltered: Bool {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedFilter == .all
     }
 
     private func filteredSessions(for snapshot: ProviderSnapshot) -> [AgentSession] {
@@ -87,28 +83,29 @@ public struct MenuBarRootView: View {
         return snapshot.sessions
     }
 
-    private func matchingSessions(for snapshot: ProviderSnapshot) -> [AgentSession] {
-        SessionFilterEngine.filterSessions(
-            filteredSessions(for: snapshot),
+    private func evaluatedSessions(
+        for sessions: [AgentSession]
+    ) -> (counts: [SessionFilterCriterion: Int], matches: [AgentSession]) {
+        SessionFilterEngine.evaluate(
+            sessions,
             query: searchText,
             filter: selectedFilter,
             hideProjectPaths: settings?.hideProjectPaths ?? false
         )
     }
 
-    private func filterCounts(for snapshot: ProviderSnapshot) -> [SessionFilterCriterion: Int] {
-        let eligible = filteredSessions(for: snapshot)
-        return Dictionary(uniqueKeysWithValues: SessionFilterCriterion.allCases.map { criterion in
-            (criterion, SessionFilterEngine.filterSessions(
-                eligible,
-                query: searchText,
-                filter: criterion,
-                hideProjectPaths: settings?.hideProjectPaths ?? false
-            ).count)
-        })
-    }
-
     public var body: some View {
+        let enabledSnapshots = store.enabledSnapshots
+        let allEligibleSessions = enabledSnapshots.flatMap { filteredSessions(for: $0) }
+        let activeEvaluation: (counts: [SessionFilterCriterion: Int], matches: [AgentSession]) = {
+            if isAllProvidersSelected {
+                return evaluatedSessions(for: allEligibleSessions)
+            } else if let snapshot = enabledSnapshots.first(where: { $0.id == resolvedSelectedProviderID }) {
+                return evaluatedSessions(for: filteredSessions(for: snapshot))
+            }
+            return ([:], [])
+        }()
+
         LoomGlassContainer {
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -126,24 +123,15 @@ public struct MenuBarRootView: View {
 
                 Divider().opacity(0.4)
 
-                if selectedTab == .agents && !store.enabledSnapshots.isEmpty {
-                    providerSelector
+                if selectedTab == .agents && !enabledSnapshots.isEmpty {
+                    providerSelector(snapshots: enabledSnapshots, allSessionCount: allEligibleSessions.count)
                         .background(MenuHeightReader(part: "selector"))
-                    if isAllProvidersSelected {
-                        SessionFilterBar(
-                            searchText: $searchText,
-                            selectedFilter: $selectedFilter,
-                            counts: allFilterCounts
-                        )
-                        .background(MenuHeightReader(part: "filters"))
-                    } else if let snapshot = store.enabledSnapshots.first(where: { $0.id == resolvedSelectedProviderID }) {
-                        SessionFilterBar(
-                            searchText: $searchText,
-                            selectedFilter: $selectedFilter,
-                            counts: filterCounts(for: snapshot)
-                        )
-                        .background(MenuHeightReader(part: "filters"))
-                    }
+                    SessionFilterBar(
+                        searchText: $searchText,
+                        selectedFilter: $selectedFilter,
+                        counts: activeEvaluation.counts
+                    )
+                    .background(MenuHeightReader(part: "filters"))
                 }
 
                 // Preserve separate scroll/disclosure state without letting the inactive
@@ -152,7 +140,7 @@ public struct MenuBarRootView: View {
                     ForEach(MenuTab.allCases, id: \.self) { tab in
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
-                                tabScrollContent(for: tab)
+                                tabScrollContent(for: tab, activeMatches: activeEvaluation.matches)
                             }
                             .padding(.horizontal, 16)
                             .padding(.bottom, 16)
@@ -178,7 +166,9 @@ public struct MenuBarRootView: View {
                         .frame(height: viewportHeight(for: tab))
                         .opacity(selectedTab == tab ? 1 : 0)
                         .environment(\.loomGlassEnabled, selectedTab == tab)
+                        .environment(\.loomTabActive, selectedTab == tab)
                         .allowsHitTesting(selectedTab == tab)
+                        .disabled(selectedTab != tab)
                         .accessibilityHidden(selectedTab != tab)
                         .zIndex(selectedTab == tab ? 1 : 0)
                     }
@@ -239,8 +229,21 @@ public struct MenuBarRootView: View {
                 selectorHeight = selector
             }
         }
-        .onChange(of: settings?.defaultProviderID) { _, _ in
-            selectedProviderID = nil
+        .onChange(of: settings?.defaultProviderID) { _, newID in
+            if settings?.defaultToAllProviders == false, let newID {
+                isAllProvidersSelected = false
+                selectedProviderID = newID
+            }
+        }
+        .onChange(of: settings?.defaultToAllProviders) { _, showAll in
+            guard let showAll else { return }
+            if showAll {
+                isAllProvidersSelected = true
+                selectedProviderID = nil
+            } else {
+                isAllProvidersSelected = false
+                selectedProviderID = settings?.defaultProviderID
+            }
         }
         .onChange(of: selectedTab) { _, newTab in
             if newTab == .storage {
@@ -257,11 +260,10 @@ public struct MenuBarRootView: View {
     }
 
     @ViewBuilder
-    private var providerSelector: some View {
-        let snapshots = store.enabledSnapshots
-        VStack(alignment: .leading, spacing: 6) {
+    private func providerSelector(snapshots: [ProviderSnapshot], allSessionCount: Int) -> some View {
+        let pills = VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                allProviderButton
+                allProviderButton(sessionCount: allSessionCount, snapshots: snapshots)
                 ForEach(Array(snapshots.prefix(2))) { snapshot in
                     providerButton(for: snapshot)
                 }
@@ -274,17 +276,32 @@ public struct MenuBarRootView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 4)
+        .fixedSize(horizontal: true, vertical: false)
+
+        ViewThatFits(in: .horizontal) {
+            pills
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    allProviderButton(sessionCount: allSessionCount, snapshots: snapshots)
+                    ForEach(snapshots) { snapshot in
+                        providerButton(for: snapshot)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Provider selector")
     }
 
-    private var allProviderButton: some View {
+    private func allProviderButton(sessionCount: Int, snapshots: [ProviderSnapshot]) -> some View {
         let isSelected = isAllProvidersSelected
-        let sessionCount = allFilteredSessions.count
-        let needsAttention = store.enabledSnapshots.contains { snapshot in
+        let needsAttention = snapshots.contains { snapshot in
             snapshot.sessions.contains { $0.state == .waiting || $0.state == .failed }
         }
 
@@ -305,7 +322,7 @@ public struct MenuBarRootView: View {
     }
 
     private func providerButton(for snapshot: ProviderSnapshot) -> some View {
-        let isSelected = !isAllProvidersSelected && (selectedProviderID == snapshot.id)
+        let isSelected = !isAllProvidersSelected && (resolvedSelectedProviderID == snapshot.id)
         let sessionCount = filteredSessions(for: snapshot).count
         let needsAttention = snapshot.sessions.contains { $0.state == .waiting || $0.state == .failed }
 
@@ -348,7 +365,7 @@ public struct MenuBarRootView: View {
     }
 
     @ViewBuilder
-    private func tabScrollContent(for tab: MenuTab) -> some View {
+    private func tabScrollContent(for tab: MenuTab, activeMatches: [AgentSession]) -> some View {
         if tab == .storage {
             storageTabContent
         } else if store.providerSnapshots.isEmpty {
@@ -356,7 +373,7 @@ public struct MenuBarRootView: View {
         } else if store.enabledSnapshots.isEmpty {
             allProvidersDisabledView
         } else if tab == .agents {
-            agentsTabContent
+            agentsTabContent(activeMatches: activeMatches)
         } else if tab == .usage {
             usageTabContent
         }
@@ -395,11 +412,18 @@ public struct MenuBarRootView: View {
     }
 
     @ViewBuilder
-    private var agentsTabContent: some View {
+    private func agentsTabContent(activeMatches: [AgentSession]) -> some View {
+        let hasVisibleUnknown = activeMatches.contains { $0.state == .unknown }
         if isAllProvidersSelected {
+            let matchesByProvider = Dictionary(grouping: activeMatches, by: \.provider)
             let matchingSnapshots = store.enabledSnapshots.compactMap { snapshot -> (ProviderSnapshot, [AgentSession])? in
-                let matches = matchingSessions(for: snapshot)
-                return matches.isEmpty ? nil : (snapshot, matches)
+                let matches = matchesByProvider[snapshot.providerID] ?? []
+                let shouldShowDegradedEmpty = isUnfiltered && matches.isEmpty && (
+                    snapshot.errorMessage != nil ||
+                    snapshot.availability.isDegraded ||
+                    !snapshot.availability.isAvailable
+                )
+                return (matches.isEmpty && !shouldShowDegradedEmpty) ? nil : (snapshot, matches)
             }
 
             if matchingSnapshots.isEmpty {
@@ -415,6 +439,7 @@ public struct MenuBarRootView: View {
                 ForEach(matchingSnapshots, id: \.0.id) { snapshot, sessions in
                     ProviderSectionView(
                         snapshot: snapshot,
+                        showsHeader: true,
                         showsSessions: true,
                         showsUsage: false,
                         showsDiagnostics: false,
@@ -450,12 +475,13 @@ public struct MenuBarRootView: View {
         } else if let selectedSnapshot = store.enabledSnapshots.first(where: { $0.id == resolvedSelectedProviderID }) {
             ProviderSectionView(
                 snapshot: selectedSnapshot,
+                showsHeader: false,
                 showsSessions: true,
                 showsUsage: false,
                 showsDiagnostics: true,
                 expandedSessionIds: expandedSessionIds,
                 settings: settings,
-                sessions: matchingSessions(for: selectedSnapshot),
+                sessions: (isUnfiltered && activeMatches.isEmpty) ? nil : activeMatches,
                 searchText: searchText,
                 selectedFilter: selectedFilter,
                 onClearFilters: {
@@ -474,7 +500,7 @@ public struct MenuBarRootView: View {
                 }
             )
         }
-        if !isAllProvidersSelected {
+        if hasVisibleUnknown {
             Text("Unknown means Loom cannot determine the session’s state.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -594,7 +620,7 @@ public struct MenuBarRootView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Open detailed Storage settings in Loom (⌘,)")
+            .help("Open Storage in Settings")
             .accessibilityLabel("Open Storage Details")
         }
     }
@@ -700,6 +726,7 @@ private struct ProviderFilterPill: View {
                     Circle()
                         .fill(Color.orange)
                         .frame(width: 5, height: 5)
+                        .accessibilityHidden(true)
                         .help("This provider has sessions requiring attention")
                 }
 
@@ -753,13 +780,14 @@ private struct HeaderGlassButton: View {
     let icon: String
     var isActive: Bool = false
     var isDisabled: Bool = false
+    var keyboardShortcut: KeyboardShortcut? = nil
     let helpText: String
     let accessibilityLabel: String
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
-        Button(action: action) {
+        let button = Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(isActive ? Color.accentColor : (isDisabled ? Color.secondary.opacity(0.4) : (isHovered ? Color.primary : Color.secondary)))
@@ -771,6 +799,12 @@ private struct HeaderGlassButton: View {
         .help(helpText)
         .accessibilityLabel(accessibilityLabel)
         .onHover { isHovered = $0 }
+
+        if let keyboardShortcut {
+            button.keyboardShortcut(keyboardShortcut)
+        } else {
+            button
+        }
     }
 }
 
@@ -787,16 +821,7 @@ private struct MenuBarHeaderView: View {
         let attentionCount = enabled.reduce(0) { count, snap in
             count + snap.sessions.filter { $0.state == .waiting || $0.state == .failed }.count
         }
-
-        if attentionCount > 0 && activeCount > 0 {
-            return "\(activeCount) active • \(attentionCount) need attention"
-        } else if attentionCount > 0 {
-            return "\(attentionCount) need attention"
-        } else if activeCount > 0 {
-            return "\(activeCount) active"
-        } else {
-            return "Ready"
-        }
+        return LoomWidgetSnapshot.formatActivitySubtitle(activeCount: activeCount, attentionCount: attentionCount)
     }
 
     var body: some View {
@@ -831,11 +856,12 @@ private struct MenuBarHeaderView: View {
             // Native header actions
             HStack(spacing: 6) {
                 // Quick Privacy Toggle
+                let privacyActive = settings?.hideProjectPaths ?? false
                 HeaderGlassButton(
-                    icon: (settings?.hideProjectPaths ?? false) ? "eye.slash.fill" : "eye",
-                    isActive: settings?.hideProjectPaths ?? false,
-                    helpText: (settings?.hideProjectPaths ?? false) ? "Project paths hidden (click to show)" : "Hide project paths",
-                    accessibilityLabel: "Toggle project path privacy"
+                    icon: privacyActive ? "eye.slash.fill" : "eye",
+                    isActive: privacyActive,
+                    helpText: privacyActive ? "Project paths hidden (click to show)" : "Hide project paths",
+                    accessibilityLabel: privacyActive ? "Show project paths (privacy mode active)" : "Hide project paths"
                 ) {
                     if let settings {
                         settings.hideProjectPaths.toggle()
@@ -846,6 +872,7 @@ private struct MenuBarHeaderView: View {
                 HeaderGlassButton(
                     icon: "arrow.clockwise",
                     isDisabled: store.isRefreshing,
+                    keyboardShortcut: KeyboardShortcut("r", modifiers: .command),
                     helpText: "Refresh (⌘R)",
                     accessibilityLabel: "Refresh sessions"
                 ) {
@@ -1011,6 +1038,7 @@ private struct AllProvidersDiagnosticsDisclosure: View {
                     Circle()
                         .fill(Color.orange)
                         .frame(width: 6, height: 6)
+                        .accessibilityLabel("Has warnings or errors")
                 }
                 Spacer(minLength: 0)
                 Text("\(snapshots.count) providers")

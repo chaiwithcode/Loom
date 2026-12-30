@@ -23,16 +23,23 @@ public final class DockController: NSObject, NSApplicationDelegate {
     private weak var configuredStore: SessionStore?
     private weak var presentedStore: SessionStore?
     private var refreshAction: (@MainActor () -> Void)?
+    private var openMenuBarAction: (@MainActor () -> Void)?
 
     public override init() {
         super.init()
     }
 
-    public func configure(settings: LoomSettings, store: SessionStore? = nil, onRefresh: (@MainActor () -> Void)? = nil) {
+    public func configure(
+        settings: LoomSettings,
+        store: SessionStore? = nil,
+        onRefresh: (@MainActor () -> Void)? = nil,
+        onOpen: (@MainActor () -> Void)? = nil
+    ) {
         let settingsChanged = self.settings !== settings
         self.settings = settings
         self.configuredStore = store
         self.refreshAction = onRefresh
+        self.openMenuBarAction = onOpen
 
         settings.onShowInDockChanged = { [weak self] _ in
             self?.updateActivationPolicy()
@@ -195,20 +202,36 @@ public final class DockController: NSObject, NSApplicationDelegate {
         case "settings":
             guard components.path.isEmpty else { return }
             showSettings(resetTab: true)
+        case "quotas":
+            guard components.path.isEmpty else { return }
+            showUsage(providerID: nil, store: configuredStore)
         case "provider":
             let path = components.path
+            let providerID = ProviderID(String(path.dropFirst()))
             guard components.percentEncodedPath == path,
                   path.hasPrefix("/"), path.count > 1,
                   !path.dropFirst().contains("/"),
-                  LoomSettings.defaultProviderIDs.contains(ProviderID(String(path.dropFirst()))) else { return }
-            showSettings(providerID: ProviderID(String(path.dropFirst())), resetTab: true)
+                  LoomSettings.defaultProviderIDs.contains(providerID) else { return }
+            showUsage(providerID: providerID, store: configuredStore)
         case "refresh":
             guard components.path.isEmpty else { return }
             refreshAction?()
             NSApp?.activate(ignoringOtherApps: true)
         case "open", "":
             guard components.path.isEmpty else { return }
+            openMenuBarAction?()
             NSApp?.activate(ignoringOtherApps: true)
+            let hasVisibleOwnedWindow =
+                (settingsWindow?.isVisible == true) ||
+                (usageWindow?.isVisible == true) ||
+                (sessionDetailWindow?.isVisible == true)
+            if settings?.showInDock == false && !hasVisibleOwnedWindow {
+                if let configuredStore, !configuredStore.enabledSnapshots.isEmpty {
+                    showUsage(providerID: nil, store: configuredStore)
+                } else {
+                    showSettings(store: configuredStore)
+                }
+            }
         default:
             return
         }
@@ -242,6 +265,9 @@ public final class DockController: NSObject, NSApplicationDelegate {
         let contentView = NotificationSessionDetailView(
             route: route,
             hideProjectPaths: settings?.hideProjectPaths ?? false,
+            onOpenSettings: { [weak self] in
+                self?.showSettings(store: store)
+            },
             onDismiss: { [weak self] in
                 self?.sessionDetailWindow?.close()
             }
@@ -279,18 +305,21 @@ public final class DockController: NSObject, NSApplicationDelegate {
     }
 
     private func showUsage(providerID: ProviderID?, store: SessionStore?) {
-        let snapshots = store?.enabledSnapshots.filter { $0.providerID != .t3Code } ?? []
         let filteredSnapshots: [ProviderSnapshot]
         if let providerID {
-            filteredSnapshots = snapshots.filter { $0.providerID == providerID }
+            let allSnapshots = store?.providerSnapshots ?? []
+            filteredSnapshots = allSnapshots.filter { $0.providerID == providerID && $0.isEnabled }
         } else {
-            filteredSnapshots = snapshots
+            filteredSnapshots = store?.enabledSnapshots.filter { $0.providerID != .t3Code && $0.providerID != .claude } ?? []
         }
 
         let contentView = NotificationUsageWindowView(
             snapshots: filteredSnapshots,
             providerID: providerID,
             settings: settings,
+            onOpenSettings: { [weak self] in
+                self?.showSettings(store: store, tab: providerID != nil ? .providers : .general, providerID: providerID)
+            },
             onDismiss: { [weak self] in
                 self?.usageWindow?.close()
             }
@@ -331,6 +360,7 @@ public final class DockController: NSObject, NSApplicationDelegate {
 private struct NotificationSessionDetailView: View {
     let route: NotificationDeepLinkRoute
     let hideProjectPaths: Bool
+    let onOpenSettings: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
@@ -364,10 +394,15 @@ private struct NotificationSessionDetailView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("Close", action: onDismiss)
-                        .buttonStyle(.bordered)
-                        .controlSize(.regular)
-                        .padding(.top, 4)
+                    HStack(spacing: 8) {
+                        Button("Open Settings…", action: onOpenSettings)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                        Button("Close", action: onDismiss)
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                    }
+                    .padding(.top, 4)
                 }
                 .frame(maxWidth: .infinity)
                 Spacer()
@@ -392,6 +427,7 @@ private struct NotificationUsageWindowView: View {
     let snapshots: [ProviderSnapshot]
     let providerID: ProviderID?
     let settings: LoomSettings?
+    let onOpenSettings: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
@@ -402,16 +438,22 @@ private struct NotificationUsageWindowView: View {
                     Image(systemName: "gauge.with.dots.needle.33percent")
                         .font(.system(size: 28))
                         .foregroundStyle(.secondary)
-                    Text("Usage unavailable")
+                        .accessibilityHidden(true)
+                    Text(unavailableTitle)
                         .font(.headline)
                     Text(unavailableMessage)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("Close", action: onDismiss)
-                        .buttonStyle(.bordered)
-                        .controlSize(.regular)
-                        .padding(.top, 4)
+                    HStack(spacing: 8) {
+                        Button("Open Settings…", action: onOpenSettings)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                        Button("Close", action: onDismiss)
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                    }
+                    .padding(.top, 4)
                 }
                 .frame(maxWidth: .infinity)
                 Spacer()
@@ -439,9 +481,32 @@ private struct NotificationUsageWindowView: View {
         .background { LoomPanelMaterial() }
     }
 
+    private var unavailableTitle: String {
+        if let providerID {
+            if settings?.isProviderEnabled(providerID) == false {
+                return "\(providerID.displayName) is disabled"
+            }
+            if providerID == .claude || providerID == .t3Code {
+                return "Quota not supported"
+            }
+        } else if settings?.enabledProviderIDs.isEmpty == true {
+            return "All providers disabled"
+        }
+        return "Usage unavailable"
+    }
+
     private var unavailableMessage: String {
         if let providerID {
+            if settings?.isProviderEnabled(providerID) == false {
+                return "Monitoring is currently disabled for \(providerID.displayName). Enable it in Settings to view usage."
+            }
+            if providerID == .claude || providerID == .t3Code {
+                return "\(providerID.displayName) does not expose local quota telemetry."
+            }
             return "No quota data is currently available for \(providerID.displayName)."
+        }
+        if settings?.enabledProviderIDs.isEmpty == true {
+            return "Monitoring is disabled for all providers. Enable providers in Settings to view quota usage."
         }
         return "No quota data is currently available."
     }

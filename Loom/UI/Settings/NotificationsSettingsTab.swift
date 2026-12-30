@@ -18,6 +18,7 @@ public struct NotificationsSettingsTab: View {
     @State private var statusFeedbackMessage: String?
     #endif
     @State private var historyRecords: [NotificationRecord] = []
+    @State private var showingClearHistoryConfirmation = false
     private let historyStore: NotificationHistoryStore
 
     @MainActor public init(settings: LoomSettings, historyStore: NotificationHistoryStore? = nil) {
@@ -56,6 +57,7 @@ public struct NotificationsSettingsTab: View {
                     Circle()
                         .fill(statusIndicatorColor)
                         .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
                     Text(statusIndicatorLabel)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -78,7 +80,7 @@ public struct NotificationsSettingsTab: View {
                 if authorizationStatus == .denied {
                     Text("Notifications are disabled for Loom in macOS System Settings. Allow notifications in System Settings to receive alerts.")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 2)
                 }
@@ -157,25 +159,6 @@ public struct NotificationsSettingsTab: View {
             }
 
             SettingsSection("Session Alerts") {
-                HStack {
-                    Text("Minimum working time")
-                    Spacer(minLength: 16)
-                    Picker("Minimum working time for finished alerts", selection: $settings.minimumWorkingDuration) {
-                        ForEach(MinimumWorkingDuration.allCases) { duration in
-                            Text(duration.displayName).tag(duration)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .disabled(!settings.notificationsEnabled || !settings.notifySessionFinished)
-                    .accessibilityLabel("Minimum working time for finished alerts")
-                    .accessibilityIdentifier("picker-minimum-working-duration")
-                }
-                Text("Applies to finished alerts only. Counts working time observed while Loom is monitoring; input requests and failures alert immediately.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
                 Toggle(isOn: $settings.notifySessionWaiting) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Needs human input")
@@ -208,6 +191,25 @@ public struct NotificationsSettingsTab: View {
                 .disabled(!settings.notificationsEnabled)
                 .padding(.vertical, 2)
 
+                HStack {
+                    Text("Minimum working time")
+                    Spacer(minLength: 16)
+                    Picker("Minimum working time for finished alerts", selection: $settings.minimumWorkingDuration) {
+                        ForEach(MinimumWorkingDuration.allCases) { duration in
+                            Text(duration.displayName).tag(duration)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .disabled(!settings.notificationsEnabled || !settings.notifySessionFinished)
+                    .accessibilityLabel("Minimum working time for finished alerts")
+                    .accessibilityIdentifier("picker-minimum-working-duration")
+                }
+                Text("Applies to finished alerts only. Counts working time observed while Loom is monitoring; input requests and failures alert immediately.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 Toggle(isOn: $settings.notifySessionFailed) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Session failed")
@@ -232,6 +234,32 @@ public struct NotificationsSettingsTab: View {
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("notification-history-empty")
                 } else {
+                    HStack {
+                        Text("\(historyRecords.count) recent \(historyRecords.count == 1 ? "entry" : "entries")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Clear History") {
+                            showingClearHistoryConfirmation = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("button-clear-notification-history")
+                        .accessibilityLabel("Clear notification history")
+                        .confirmationDialog(
+                            "Clear Notification History?",
+                            isPresented: $showingClearHistoryConfirmation,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Clear History", role: .destructive) {
+                                historyStore.clear()
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("This removes all recorded notification entries from Loom Settings.")
+                        }
+                    }
+
                     ForEach(historyRecords) { record in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -260,6 +288,11 @@ public struct NotificationsSettingsTab: View {
             historyRecords = historyStore.recentRecords
             await refreshStatus()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task {
+                await refreshStatus()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NotificationHistoryStore.didChangeNotification)) { notification in
             guard let changedStore = notification.object as? NotificationHistoryStore,
                   changedStore === historyStore else { return }
@@ -272,6 +305,7 @@ public struct NotificationsSettingsTab: View {
         case "quotaThresholdCrossed": return "Quota warning"
         case "quotaReplenished": return "Quota replenished"
         case "sessionStateTransition": return "Session state changed"
+        case "github-star-reminder": return "GitHub star reminder"
         case "test": return "Test alert"
         default: return "Notification"
         }
@@ -285,7 +319,7 @@ public struct NotificationsSettingsTab: View {
 
     private static func deliveryLabel(_ status: NotificationRecord.DeliveryStatus) -> String {
         switch status {
-        case .delivered: return "Queued"
+        case .delivered: return "Submitted"
         case .suppressed: return "Suppressed"
         case .failed: return "Failed"
         }

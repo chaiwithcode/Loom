@@ -219,6 +219,23 @@ public struct WidgetProviderSelection: Equatable, Sendable {
 /// Designed for atomic exchange with WidgetKit extensions.
 public struct LoomWidgetSnapshot: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
+    public static let staleThresholdSeconds: TimeInterval = 900
+
+    public static func formatAttentionCount(_ count: Int) -> String {
+        count == 1 ? "1 needs attention" : "\(count) need attention"
+    }
+
+    public static func formatActivitySubtitle(activeCount: Int, attentionCount: Int) -> String {
+        if attentionCount > 0 && activeCount > 0 {
+            return "\(activeCount) active • \(formatAttentionCount(attentionCount))"
+        } else if attentionCount > 0 {
+            return formatAttentionCount(attentionCount)
+        } else if activeCount > 0 {
+            return "\(activeCount) active"
+        } else {
+            return "Ready"
+        }
+    }
 
     /// Selects providers for display in constrained widget layouts:
     /// - Prioritizes enabled providers needing attention (waiting/failed) first,
@@ -298,7 +315,7 @@ public struct LoomWidgetSnapshot: Codable, Sendable, Equatable {
     }
 
     /// Checks if the snapshot is older than the given threshold (default: 15 minutes).
-    public func isStale(at date: Date = Date(), threshold: TimeInterval = 900) -> Bool {
+    public func isStale(at date: Date = Date(), threshold: TimeInterval = staleThresholdSeconds) -> Bool {
         date.timeIntervalSince(timestamp) > threshold
     }
 

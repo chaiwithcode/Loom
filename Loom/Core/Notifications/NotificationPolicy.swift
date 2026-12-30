@@ -134,8 +134,20 @@ public struct NotificationPolicy: Sendable {
         case .sessionStateTransition(let session, let fromState, let toState):
             let sanitized = sanitize(session: session)
             return .sessionStateTransition(session: sanitized, fromState: fromState, toState: toState)
-        case .quotaThresholdCrossed, .quotaReplenished:
-            return event
+        case .quotaThresholdCrossed(let provider, let bucket, let remainingPercent, let windowId, let threshold):
+            return .quotaThresholdCrossed(
+                provider: provider,
+                bucket: sanitizePath(bucket),
+                remainingPercent: remainingPercent,
+                windowId: windowId,
+                threshold: threshold
+            )
+        case .quotaReplenished(let provider, let bucket, let windowId):
+            return .quotaReplenished(
+                provider: provider,
+                bucket: sanitizePath(bucket),
+                windowId: windowId
+            )
         }
     }
 
@@ -167,56 +179,65 @@ public struct NotificationPolicy: Sendable {
 
     /// Derives a clean project name, concealing full filesystem paths if hidePaths is true.
     public static func safeProjectName(for session: AgentSession, hidePaths: Bool) -> String {
-        let raw = session.projectName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback = session.projectPath?.lastPathComponent ?? "Untitled Project"
-        let candidate = (raw == nil || raw!.isEmpty) ? fallback : raw!
-        if hidePaths {
-            if candidate.contains("/") || candidate.contains("~") {
-                let last = URL(fileURLWithPath: candidate).lastPathComponent
-                return last.isEmpty ? "Project" : last
-            }
-        }
-        return candidate
+        LoomSettings.safeProjectName(for: session, hidePaths: hidePaths)
     }
 
-    /// Sanitizes file paths within a string, replacing absolute or home-relative directory hierarchies
-    /// (e.g. `/Users/username/Projects/secret-repo`) with the last component (`secret-repo`).
+    private static let embeddedPathRegexes: [NSRegularExpression] = [
+        // POSIX / tilde / file:// URLs
+        try? NSRegularExpression(pattern: #"(?:file://[^\s/,;:"]*(?:/[^\s/,;:"]+)+)|(?:~?/(?:[^\s/,;:"]+/)+([^\s/,;:"]+))"#, options: []),
+        // Windows-style backslash paths
+        try? NSRegularExpression(pattern: #"(?:[A-Za-z]:)?(?:\\[^\s\\/,;:"]+){2,}"#, options: [])
+    ].compactMap { $0 }
+
+    /// Sanitizes file paths within a string, replacing absolute, home-relative, `file://`, or
+    /// backslash directory hierarchies (e.g. `/Users/username/Projects/secret-repo`) with the last component (`secret-repo`).
     public func sanitizePath(_ input: String) -> String {
         guard config.hideProjectPaths else { return input }
 
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if (trimmed.hasPrefix("/") || trimmed.hasPrefix("~/")) && !trimmed.contains("\n") && !trimmed.contains(" ") {
-            let last = URL(fileURLWithPath: trimmed).lastPathComponent
-            return last.isEmpty ? "Project" : last
+        if LoomSettings.containsPath(trimmed) && !trimmed.contains("\n") && !trimmed.contains(" ") {
+            let normalized = trimmed
+                .replacingOccurrences(of: "file://", with: "", options: .caseInsensitive)
+                .replacingOccurrences(of: "\\", with: "/")
+            let last = URL(fileURLWithPath: normalized).lastPathComponent
+            return (last.isEmpty || last == "/" || last == "~") ? "Project" : last
         }
 
-        // Replace embedded paths in longer text
-        let pattern = #"(?:~?/(?:[^\s/,;:"]+/)+([^\s/,;:"]+))"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
-            return input
+        var result = input
+        for regex in Self.embeddedPathRegexes {
+            let matches = regex.matches(in: result, options: [], range: NSRange(location: 0, length: (result as NSString).length))
+            for match in matches.reversed() {
+                let ns = result as NSString
+                let matchedStr = ns.substring(with: match.range)
+                let normalized = matchedStr
+                    .replacingOccurrences(of: "file://", with: "", options: .caseInsensitive)
+                    .replacingOccurrences(of: "\\", with: "/")
+                let last = URL(fileURLWithPath: normalized).lastPathComponent
+                let replacement = (last.isEmpty || last == "/" || last == "~") ? "Project" : last
+                result = ns.replacingCharacters(in: match.range, with: replacement)
+            }
         }
-
-        let nsString = input as NSString
-        let range = NSRange(location: 0, length: nsString.length)
-        return regex.stringByReplacingMatches(in: input, options: [], range: range, withTemplate: "$1")
+        return result
     }
 
     /// Formats an event into a user-facing notification structure.
     public func formatNotification(for event: MonitoringEvent) -> FormattedNotification {
         switch event {
         case .quotaThresholdCrossed(let provider, let bucket, let remainingPercent, _, let threshold):
+            let safeBucket = config.hideProjectPaths ? sanitizePath(bucket) : bucket
             return FormattedNotification(
                 title: "\(provider.displayName): Quota Alert",
-                subtitle: bucket,
-                body: "Remaining quota dropped below \(threshold.rawValue) (\(Int(remainingPercent.rounded()))% remaining).",
+                subtitle: safeBucket,
+                body: "Remaining quota is at or below \(threshold.rawValue) (\(Int(remainingPercent.rounded()))% remaining).",
                 provider: provider,
                 eventType: event.eventType
             )
 
         case .quotaReplenished(let provider, let bucket, _):
+            let safeBucket = config.hideProjectPaths ? sanitizePath(bucket) : bucket
             return FormattedNotification(
                 title: "\(provider.displayName): Quota Replenished",
-                subtitle: bucket,
+                subtitle: safeBucket,
                 body: "Quota has reset and is back above 95%.",
                 provider: provider,
                 eventType: event.eventType

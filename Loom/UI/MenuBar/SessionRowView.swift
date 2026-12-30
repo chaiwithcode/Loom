@@ -11,13 +11,21 @@ import AppKit
 import LoomCore
 
 public struct SessionRowView: View {
+    @Environment(\.loomTabActive) private var isTabActive
     public let session: AgentSession
     public let showProvider: Bool
     public let hideProjectPaths: Bool
     public let waitingSince: Date?
+    public let disambiguationCue: String?
     @State private var isExpanded: Bool
     @State private var isHovered = false
     private let onExpansionChange: ((Bool) -> Void)?
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter
+    }()
 
     public init(
         session: AgentSession,
@@ -25,12 +33,14 @@ public struct SessionRowView: View {
         showProvider: Bool = false,
         hideProjectPaths: Bool = false,
         waitingSince: Date? = nil,
+        disambiguationCue: String? = nil,
         onExpansionChange: ((Bool) -> Void)? = nil
     ) {
         self.session = session
         self.showProvider = showProvider
         self.hideProjectPaths = hideProjectPaths
         self.waitingSince = waitingSince
+        self.disambiguationCue = disambiguationCue
         self._isExpanded = State(initialValue: isExpanded)
         self.onExpansionChange = onExpansionChange
     }
@@ -40,11 +50,18 @@ public struct SessionRowView: View {
     }
 
     private var sessionHeaderAccessibilityLabel: String {
-        let title = "\(session.provider.displayName), \(projectTitle)"
+        let titleParts = [
+            session.provider.displayName,
+            projectTitle,
+            (!hideProjectPaths ? disambiguationCue : nil)
+        ].compactMap { $0 }
+        let title = titleParts.joined(separator: ", ")
         let status = isExpanded ? "expanded" : "collapsed"
         let stateDescription: String
         if session.state == .waiting, let waitingSince {
             stateDescription = Self.accessibilityWaitingDuration(since: waitingSince, now: Date())
+        } else if let lastActivity = session.lastActivityAt {
+            stateDescription = "\(session.state.displayName), \(relativeActivity(lastActivity, now: Date()))"
         } else {
             stateDescription = session.state.displayName
         }
@@ -54,12 +71,12 @@ public struct SessionRowView: View {
         return "\(title), \(stateDescription), \(status)"
     }
 
-    private var accentBorderColor: Color? {
+    private var rowAccentColor: Color? {
         switch session.state {
         case .waiting:
-            return Color.orange.opacity(0.40)
+            return .orange
         case .failed:
-            return Color.red.opacity(0.40)
+            return .red
         default:
             return nil
         }
@@ -86,10 +103,20 @@ public struct SessionRowView: View {
                                 .truncationMode(.tail)
                                 .help(projectTitle)
 
+                            if !hideProjectPaths, let cue = disambiguationCue, !cue.isEmpty {
+                                Text(cue)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                            }
+
                             if let hostApp = session.hostApp {
                                 Text(hostApp.displayName)
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 4.5)
                                     .padding(.vertical, 1)
                                     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
@@ -101,35 +128,35 @@ public struct SessionRowView: View {
                                 HStack(spacing: 2) {
                                     Image(systemName: "arrow.triangle.branch")
                                         .font(.system(size: 8))
+                                        .accessibilityHidden(true)
                                     Text(branch)
                                         .font(.system(size: 10.5))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                 }
                                 .foregroundStyle(.secondary)
 
                                 Text("•")
                                     .font(.system(size: 8))
                                     .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
 
                             if session.state == .waiting, let waitingSince {
-                                TimelineView(.periodic(from: .now, by: 30)) { context in
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "clock")
-                                            .font(.system(size: 9))
-                                            .accessibilityHidden(true)
-                                        Text(Self.formatWaitingDuration(since: waitingSince, now: context.date))
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                    }
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityLabel(Self.accessibilityWaitingDuration(since: waitingSince, now: context.date))
-                                }
+                                waitingLine(since: waitingSince)
                             } else if hideProjectPaths {
                                 if session.processCount > 0 {
                                     Text("\(session.processCount) \(session.processCount == 1 ? "process" : "processes")")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    if session.lastActivityAt != nil {
+                                        Text("•")
+                                            .font(.system(size: 8))
+                                            .foregroundStyle(.tertiary)
+                                            .accessibilityHidden(true)
+                                        activityLine
+                                    }
                                 } else {
                                     activityLine
                                 }
@@ -151,6 +178,8 @@ public struct SessionRowView: View {
                         Text(session.state.displayName)
                             .font(.system(size: 10, weight: session.state == .waiting || session.state == .failed ? .semibold : .medium))
                             .foregroundStyle(stateColor(for: session.state))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(stateColor(for: session.state).opacity(0.12), in: Capsule())
@@ -158,6 +187,7 @@ public struct SessionRowView: View {
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -180,41 +210,77 @@ public struct SessionRowView: View {
         .loomRow(
             isAttention: session.state == .waiting || session.state == .failed,
             isSelected: isExpanded,
-            isHovered: isHovered
+            isHovered: isHovered,
+            accentColor: rowAccentColor
         )
+    }
+
+    @ViewBuilder
+    private func waitingLine(since waitingSince: Date) -> some View {
+        if isTabActive {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                waitingContent(since: waitingSince, now: context.date)
+            }
+        } else {
+            waitingContent(since: waitingSince, now: Date())
+        }
+    }
+
+    private func waitingContent(since waitingSince: Date, now: Date) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "clock")
+                .font(.system(size: 9))
+                .accessibilityHidden(true)
+            Text(Self.formatWaitingDuration(since: waitingSince, now: now))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .font(.system(size: 10.5))
+        .foregroundStyle(.secondary)
     }
 
     @ViewBuilder
     private var activityLine: some View {
         if let lastActivity = session.lastActivityAt {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                HStack(spacing: 3) {
-                    Image(systemName: "clock")
-                        .font(.system(size: 9))
-                    Text(relativeActivity(lastActivity, now: context.date))
+            if isTabActive {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    activityClockLabel(relativeActivity(lastActivity, now: context.date))
                 }
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+            } else {
+                activityClockLabel(relativeActivity(lastActivity, now: Date()))
             }
         } else if let started = session.startedAt {
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                HStack(spacing: 3) {
-                    Image(systemName: "clock")
-                        .font(.system(size: 9))
-                    Text("Started \(relativeActivity(started, now: context.date))")
+            if isTabActive {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    activityClockLabel("Started \(relativeActivity(started, now: context.date))")
                 }
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+            } else {
+                activityClockLabel("Started \(relativeActivity(started, now: Date()))")
             }
         } else {
             HStack(spacing: 3) {
                 Image(systemName: "circle.fill")
                     .font(.system(size: 5))
+                    .accessibilityHidden(true)
                 Text("Loom session")
+                    .lineLimit(1)
             }
             .font(.system(size: 10.5))
             .foregroundStyle(.secondary)
         }
+    }
+
+    private func activityClockLabel(_ text: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "clock")
+                .font(.system(size: 9))
+                .accessibilityHidden(true)
+            Text(text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .font(.system(size: 10.5))
+        .foregroundStyle(.secondary)
     }
 
     private var sessionDetails: some View {
@@ -397,9 +463,7 @@ public struct SessionRowView: View {
         if diff < 60 && diff >= -10 {
             return "just now"
         }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: now)
+        return Self.relativeFormatter.localizedString(for: date, relativeTo: now)
     }
 
     private func stateColor(for state: AgentState) -> Color {

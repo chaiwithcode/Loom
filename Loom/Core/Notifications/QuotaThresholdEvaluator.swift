@@ -173,6 +173,18 @@ public final class QuotaThresholdEvaluator: @unchecked Sendable {
         "\(provider.rawValue):\(bucket):\(windowId):replenished"
     }
 
+    /// Computes a deterministic notification identifier for quota monitoring events.
+    public static func notificationIdentifier(for event: MonitoringEvent) -> String? {
+        switch event {
+        case .quotaThresholdCrossed(let provider, let bucket, _, let windowId, let threshold):
+            return "\(provider.rawValue):\(bucket):\(windowId):\(threshold.rawValue)"
+        case .quotaReplenished(let provider, let bucket, let windowId):
+            return "\(provider.rawValue):\(bucket):\(windowId):replenished"
+        case .sessionStateTransition:
+            return nil
+        }
+    }
+
     /// Derives a stable window identifier from a usage bucket, using resetsAt ISO8601 string or fallback.
     public static func windowId(for bucket: UsageBucket) -> String {
         if let resetsAt = bucket.resetsAt {
@@ -259,8 +271,35 @@ public final class QuotaThresholdEvaluator: @unchecked Sendable {
             }
         }
 
-        // Threshold crossing: 15%
-        if remainingPercent <= 15.0001 {
+        // Threshold crossing: check 5% first so a single drop from >15% straight to <=5%
+        // emits only the urgent .fivePercent alert while recording both dedup keys.
+        if remainingPercent <= 5.0001 {
+            let key15 = deduplicationKey(
+                provider: provider,
+                bucket: bucket.identifier,
+                windowId: effectiveWindowId,
+                threshold: .fifteenPercent
+            )
+            let key5 = deduplicationKey(
+                provider: provider,
+                bucket: bucket.identifier,
+                windowId: effectiveWindowId,
+                threshold: .fivePercent
+            )
+            if !store.contains(key: key15) {
+                store.insert(key: key15)
+            }
+            if !store.contains(key: key5) {
+                store.insert(key: key5)
+                events.append(.quotaThresholdCrossed(
+                    provider: provider,
+                    bucket: bucket.identifier,
+                    remainingPercent: remainingPercent,
+                    windowId: effectiveWindowId,
+                    threshold: .fivePercent
+                ))
+            }
+        } else if remainingPercent <= 15.0001 {
             let key15 = deduplicationKey(
                 provider: provider,
                 bucket: bucket.identifier,
@@ -275,26 +314,6 @@ public final class QuotaThresholdEvaluator: @unchecked Sendable {
                     remainingPercent: remainingPercent,
                     windowId: effectiveWindowId,
                     threshold: .fifteenPercent
-                ))
-            }
-        }
-
-        // Threshold crossing: 5%
-        if remainingPercent <= 5.0001 {
-            let key5 = deduplicationKey(
-                provider: provider,
-                bucket: bucket.identifier,
-                windowId: effectiveWindowId,
-                threshold: .fivePercent
-            )
-            if !store.contains(key: key5) {
-                store.insert(key: key5)
-                events.append(.quotaThresholdCrossed(
-                    provider: provider,
-                    bucket: bucket.identifier,
-                    remainingPercent: remainingPercent,
-                    windowId: effectiveWindowId,
-                    threshold: .fivePercent
                 ))
             }
         }
