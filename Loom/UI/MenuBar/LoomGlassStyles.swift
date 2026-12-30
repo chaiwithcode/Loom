@@ -13,10 +13,19 @@ private struct LoomGlassEnabledKey: EnvironmentKey {
     static let defaultValue = true
 }
 
+private struct LoomTabActiveKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
     var loomGlassEnabled: Bool {
         get { self[LoomGlassEnabledKey.self] }
         set { self[LoomGlassEnabledKey.self] = newValue }
+    }
+
+    var loomTabActive: Bool {
+        get { self[LoomTabActiveKey.self] }
+        set { self[LoomTabActiveKey.self] = newValue }
     }
 }
 
@@ -234,19 +243,22 @@ public struct LoomRowModifier: ViewModifier {
     let isAttention: Bool
     let isSelected: Bool
     let isHovered: Bool
+    let accentColor: Color?
 
-    public init(isAttention: Bool = false, isSelected: Bool = false, isHovered: Bool = false) {
+    public init(isAttention: Bool = false, isSelected: Bool = false, isHovered: Bool = false, accentColor: Color? = nil) {
         self.isAttention = isAttention
         self.isSelected = isSelected
         self.isHovered = isHovered
+        self.accentColor = accentColor
     }
 
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let resolvedAccent = accentColor ?? .orange
         content
             .background {
                 if isAttention {
-                    shape.fill(Color.orange.opacity(0.07))
+                    shape.fill(resolvedAccent.opacity(0.07))
                 } else if isSelected {
                     shape.fill(Color.primary.opacity(isHovered ? 0.08 : 0.06))
                 } else if isHovered {
@@ -255,7 +267,7 @@ public struct LoomRowModifier: ViewModifier {
             }
             .overlay {
                 if isAttention {
-                    shape.strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                    shape.strokeBorder(resolvedAccent.opacity(0.35), lineWidth: 1)
                 } else if isHovered && !isSelected {
                     shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
                 } else if contrast == .increased {
@@ -346,8 +358,8 @@ public extension View {
     }
 
     /// Applies a lightweight native list row styling with subtle hover and attention accents.
-    func loomRow(isAttention: Bool = false, isSelected: Bool = false, isHovered: Bool = false) -> some View {
-        modifier(LoomRowModifier(isAttention: isAttention, isSelected: isSelected, isHovered: isHovered))
+    func loomRow(isAttention: Bool = false, isSelected: Bool = false, isHovered: Bool = false, accentColor: Color? = nil) -> some View {
+        modifier(LoomRowModifier(isAttention: isAttention, isSelected: isSelected, isHovered: isHovered, accentColor: accentColor))
     }
 
     /// Applies a standard content card styling avoiding nested blur layers,

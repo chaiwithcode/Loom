@@ -11,6 +11,7 @@ import LoomCore
 
 public struct ProviderSectionView: View {
     public let snapshot: ProviderSnapshot
+    public let showsHeader: Bool
     public let showsSessions: Bool
     public let showsUsage: Bool
     public var showsDiagnostics: Bool
@@ -28,6 +29,7 @@ public struct ProviderSectionView: View {
 
     public init(
         snapshot: ProviderSnapshot,
+        showsHeader: Bool = false,
         showsSessions: Bool = true,
         showsUsage: Bool = true,
         showsDiagnostics: Bool = true,
@@ -41,6 +43,7 @@ public struct ProviderSectionView: View {
         onAfterLaunchApp: (() -> Void)? = nil
     ) {
         self.snapshot = snapshot
+        self.showsHeader = showsHeader
         self.showsSessions = showsSessions
         self.showsUsage = showsUsage
         self.showsDiagnostics = showsDiagnostics
@@ -60,7 +63,7 @@ public struct ProviderSectionView: View {
         if snapshot.errorMessage != nil { return ("Error", .red) }
         if snapshot.availability.isDegraded { return ("Degraded", .orange) }
         if snapshot.availability.isAvailable { return ("Available", .green) }
-        return ("Unavailable", .orange)
+        return ("Unavailable", .red)
     }
 
     private var visibleSessions: [AgentSession] {
@@ -69,6 +72,22 @@ public struct ProviderSectionView: View {
             return snapshot.sessions.filter { settings.shouldInclude(session: $0) }
         }
         return snapshot.sessions
+    }
+
+    private var disambiguationCues: [String: String] {
+        guard !(settings?.hideProjectPaths ?? false), visibleSessions.count > 1 else {
+            return [:]
+        }
+        let groups = ProjectGroup.groupSessions(visibleSessions)
+        var result: [String: String] = [:]
+        for group in groups {
+            if let cue = PathDisambiguationHelper.disambiguationCue(for: group, in: groups) {
+                for session in group.sessions {
+                    result[session.id] = cue
+                }
+            }
+        }
+        return result
     }
 
     private var attentionSessions: [AgentSession] {
@@ -161,8 +180,9 @@ public struct ProviderSectionView: View {
     }
 
     public var body: some View {
+        let cues = disambiguationCues
         VStack(alignment: .leading, spacing: 10) {
-            if showsUsage {
+            if showsHeader || showsUsage {
                 providerHeader
             }
 
@@ -217,6 +237,7 @@ public struct ProviderSectionView: View {
                                     isExpanded: expandedSessionIds.contains(session.id),
                                     hideProjectPaths: settings?.hideProjectPaths ?? false,
                                     waitingSince: session.state == .waiting ? snapshot.waitingSince(for: session.id) : nil,
+                                    disambiguationCue: cues[session.id],
                                     onExpansionChange: { onSessionExpansionChange?(session.id, $0) }
                                 )
                             }
@@ -238,6 +259,7 @@ public struct ProviderSectionView: View {
                                     session: session,
                                     isExpanded: expandedSessionIds.contains(session.id),
                                     hideProjectPaths: settings?.hideProjectPaths ?? false,
+                                    disambiguationCue: cues[session.id],
                                     onExpansionChange: { onSessionExpansionChange?(session.id, $0) }
                                 )
                             }
@@ -257,6 +279,7 @@ public struct ProviderSectionView: View {
                                         session: session,
                                         isExpanded: expandedSessionIds.contains(session.id),
                                         hideProjectPaths: settings?.hideProjectPaths ?? false,
+                                        disambiguationCue: cues[session.id],
                                         onExpansionChange: { onSessionExpansionChange?(session.id, $0) }
                                     )
                                 }
@@ -270,6 +293,7 @@ public struct ProviderSectionView: View {
                                             session: session,
                                             isExpanded: expandedSessionIds.contains(session.id),
                                             hideProjectPaths: settings?.hideProjectPaths ?? false,
+                                            disambiguationCue: cues[session.id],
                                             onExpansionChange: { onSessionExpansionChange?(session.id, $0) }
                                         )
                                     }
@@ -287,7 +311,7 @@ public struct ProviderSectionView: View {
                             .tint(.secondary)
                         }
                     }
-                } else if sessions != nil {
+                } else if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedFilter != .all {
                     SessionFilterEmptyStateView(
                         query: searchText,
                         filter: selectedFilter,
@@ -312,6 +336,12 @@ public struct ProviderSectionView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                } else if sessions != nil && snapshot.errorMessage == nil && snapshot.availability.isAvailable {
+                    SessionFilterEmptyStateView(
+                        query: searchText,
+                        filter: selectedFilter,
+                        onClearFilters: onClearFilters
+                    )
                 }
 
                 if showsDiagnostics {
@@ -488,7 +518,7 @@ public struct ProviderSectionView: View {
     }
 
     private func sanitizedNotice(_ text: String) -> String {
-        if (settings?.hideProjectPaths ?? false) && (text.contains("/") || text.contains("~")) {
+        if (settings?.hideProjectPaths ?? false) && LoomSettings.containsPath(text) {
             return "Details hidden by privacy setting"
         }
         return text
@@ -515,7 +545,7 @@ public struct ProviderSectionView: View {
             if status.label == "Checking" {
                 ProgressView().controlSize(.mini)
             } else {
-                Circle().fill(status.color).frame(width: 5, height: 5)
+                Circle().fill(status.color).frame(width: 5, height: 5).accessibilityHidden(true)
             }
             Text(status.label).font(.system(size: 10, weight: .medium))
         }

@@ -65,6 +65,44 @@ public enum MenuBarStatusMode: String, CaseIterable, Identifiable, Codable, Send
         case .lowestQuota: return "Lowest Quota"
         }
     }
+
+    public func accessibilityDescription(
+        activeCount: Int,
+        attentionCount: Int,
+        lowestQuotaPercent: Int?
+    ) -> String {
+        var parts: [String] = ["Loom"]
+        let activeLabel = "\(activeCount) active \(activeCount == 1 ? "session" : "sessions")"
+        let attentionLabel = "\(attentionCount) \(attentionCount == 1 ? "session needs" : "sessions need") attention"
+
+        switch self {
+        case .iconOnly:
+            if attentionCount > 0 {
+                parts.append(attentionLabel)
+            } else if activeCount > 0 {
+                parts.append(activeLabel)
+            }
+        case .activeSessionCount:
+            if activeCount > 0 {
+                parts.append(activeLabel)
+            }
+            if attentionCount > 0 {
+                parts.append(attentionLabel)
+            }
+        case .needsAttentionCount:
+            if attentionCount > 0 {
+                parts.append(attentionLabel)
+            }
+        case .lowestQuota:
+            if let lowestQuotaPercent {
+                parts.append("lowest quota \(lowestQuotaPercent)% remaining")
+            }
+            if attentionCount > 0 {
+                parts.append(attentionLabel)
+            }
+        }
+        return parts.joined(separator: ", ")
+    }
 }
 
 public enum MinimumWorkingDuration: Int, CaseIterable, Codable, Identifiable, Sendable {
@@ -138,6 +176,7 @@ public final class LoomSettings {
     public nonisolated static let refreshIntervalKey = "com.loom.refreshIntervalSeconds"
     public nonisolated static let enabledProviderIDsKey = "com.loom.enabledProviderIDs"
     public nonisolated static let defaultProviderIDKey = "com.loom.defaultProviderID"
+    public nonisolated static let defaultToAllProvidersKey = "com.loom.defaultToAllProviders"
     public nonisolated static let includeRecentSessionsKey = "com.loom.includeRecentSessions"
     public nonisolated static let hideFinishedAfterKey = "com.loom.hideFinishedAfter"
     public nonisolated static let hideProjectPathsKey = "com.loom.hideProjectPaths"
@@ -163,6 +202,7 @@ public final class LoomSettings {
     public nonisolated static let orderedProviderIDs: [ProviderID] = defaultOrderedProviderIDs
     public nonisolated static let defaultProviderIDs: Set<ProviderID> = Set(defaultOrderedProviderIDs)
     public nonisolated static let defaultProviderID: ProviderID = .codex
+    public nonisolated static let defaultDefaultToAllProviders = true
     public nonisolated static let defaultIncludeRecentSessions = true
     public nonisolated static let defaultHideFinishedAfter: HideFinishedInterval = .never
     public nonisolated static let defaultHideProjectPaths = false
@@ -190,6 +230,7 @@ public final class LoomSettings {
     @ObservationIgnored public var onRefreshIntervalChanged: (@MainActor (Int) -> Void)?
     public var onEnabledProvidersChanged: (@MainActor (Set<ProviderID>) -> Void)?
     public var onDefaultProviderChanged: (@MainActor (ProviderID) -> Void)?
+    public var onDefaultToAllProvidersChanged: (@MainActor (Bool) -> Void)?
     public var onIncludeRecentSessionsChanged: (@MainActor (Bool) -> Void)?
     public var onHideFinishedAfterChanged: (@MainActor (HideFinishedInterval) -> Void)?
     public var onHideProjectPathsChanged: (@MainActor (Bool) -> Void)?
@@ -285,6 +326,15 @@ public final class LoomSettings {
             defaults.set(sanitized.rawValue, forKey: Self.defaultProviderIDKey)
             if sanitized != oldValue {
                 onDefaultProviderChanged?(sanitized)
+            }
+        }
+    }
+
+    public var defaultToAllProviders: Bool {
+        didSet {
+            defaults.set(defaultToAllProviders, forKey: Self.defaultToAllProvidersKey)
+            if defaultToAllProviders != oldValue {
+                onDefaultToAllProvidersChanged?(defaultToAllProviders)
             }
         }
     }
@@ -545,6 +595,13 @@ public final class LoomSettings {
             self.defaultProviderID = Self.defaultProviderID
         }
 
+        // defaultToAllProviders: validate boolean type, default true
+        if let num = defaults.object(forKey: Self.defaultToAllProvidersKey) as? NSNumber {
+            self.defaultToAllProviders = num.boolValue
+        } else {
+            self.defaultToAllProviders = Self.defaultDefaultToAllProviders
+        }
+
         // includeRecentSessions: validate boolean type, default true
         if let num = defaults.object(forKey: Self.includeRecentSessionsKey) as? NSNumber {
             self.includeRecentSessions = num.boolValue
@@ -695,6 +752,7 @@ public final class LoomSettings {
         enabledProviderIDs = Self.defaultProviderIDs
         orderedProviderIDs = Self.defaultOrderedProviderIDs
         defaultProviderID = Self.defaultProviderID
+        defaultToAllProviders = Self.defaultDefaultToAllProviders
         includeRecentSessions = Self.defaultIncludeRecentSessions
         hideFinishedAfter = Self.defaultHideFinishedAfter
         hideProjectPaths = Self.defaultHideProjectPaths

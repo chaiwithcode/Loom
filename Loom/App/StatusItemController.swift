@@ -44,8 +44,9 @@ public enum MenuBarStatusEvaluator {
         mode: MenuBarStatusMode,
         snapshots: [ProviderSnapshot]
     ) -> MenuBarStatusResult {
-        let healthySnapshots = snapshots.filter { $0.isEnabled && $0.availability.isAvailable }
-        let allSessions = healthySnapshots.flatMap(\.sessions)
+        let enabledSnapshots = snapshots.filter { $0.isEnabled }
+        let healthySnapshots = enabledSnapshots.filter { $0.availability.isAvailable }
+        let allSessions = enabledSnapshots.flatMap(\.sessions)
 
         // 1. Active working or starting agents count
         let activeCount = allSessions.filter { session in
@@ -63,7 +64,7 @@ public enum MenuBarStatusEvaluator {
         for snapshot in healthySnapshots {
             guard let usage = snapshot.usage,
                   !usage.isStale,
-                  Date().timeIntervalSince(usage.updatedAt) < 600,
+                  Date().timeIntervalSince(usage.updatedAt) < LoomWidgetSnapshot.staleThresholdSeconds,
                   snapshot.usageErrorMessage == nil,
                   usage.errorMessage == nil else {
                 continue
@@ -97,6 +98,14 @@ public enum MenuBarStatusEvaluator {
             activeCount: activeCount,
             attentionCount: attentionCount,
             lowestQuotaPercent: lowestQuotaPercent
+        )
+    }
+
+    public static func accessibilityDescription(for status: MenuBarStatusResult, mode: MenuBarStatusMode) -> String {
+        mode.accessibilityDescription(
+            activeCount: status.activeCount,
+            attentionCount: status.attentionCount,
+            lowestQuotaPercent: status.lowestQuotaPercent
         )
     }
 }
@@ -136,20 +145,11 @@ public final class StatusItemController {
             button.title = ""
         }
 
-        button.toolTip = accessibilityDescription(for: currentStatus)
+        button.toolTip = accessibilityDescription(for: currentStatus, mode: settings.menuBarStatusMode)
     }
 
-    public func accessibilityDescription(for status: MenuBarStatusResult) -> String {
-        var parts: [String] = ["Loom"]
-        if let text = status.text {
-            parts.append(text)
-        } else if status.hasAttention {
-            parts.append("\(status.attentionCount) waiting")
-        }
-        if status.hasAttention {
-            parts.append("\(status.attentionCount) \(status.attentionCount == 1 ? "session needs" : "sessions need") attention")
-        }
-        return parts.joined(separator: ", ")
+    public func accessibilityDescription(for status: MenuBarStatusResult, mode: MenuBarStatusMode = .iconOnly) -> String {
+        MenuBarStatusEvaluator.accessibilityDescription(for: status, mode: mode)
     }
 }
 
@@ -196,7 +196,7 @@ public struct MenuBarStatusLabel: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityDescription(for: status))
+        .accessibilityLabel(MenuBarStatusEvaluator.accessibilityDescription(for: status, mode: currentMode))
     }
 
     private func needsAttentionBadge(for status: MenuBarStatusResult) -> some View {
@@ -222,19 +222,7 @@ public struct MenuBarStatusLabel: View {
             Circle()
                 .fill(Color.orange)
                 .frame(width: 5, height: 5)
+                .accessibilityHidden(true)
         }
-    }
-
-    private func accessibilityDescription(for status: MenuBarStatusResult) -> String {
-        var parts: [String] = ["Loom"]
-        if let text = status.text {
-            parts.append(text)
-        } else if status.hasAttention {
-            parts.append("\(status.attentionCount) waiting")
-        }
-        if status.hasAttention {
-            parts.append("\(status.attentionCount) \(status.attentionCount == 1 ? "session needs" : "sessions need") attention")
-        }
-        return parts.joined(separator: ", ")
     }
 }

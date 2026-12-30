@@ -186,6 +186,8 @@ private struct MicroGlassActionButton: View {
                     .font(.system(size: 10.5, weight: .medium))
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
             .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
             .modifier(MicroGlassSurfaceModifier(isHovered: isHovered, isEnabled: isEnabled))
@@ -206,35 +208,38 @@ public struct SessionActionsView: View {
 
     @State private var feedbackText: String? = nil
     @State private var isCopyHovered: Bool = false
+    @State private var cachedHostAppName: String
+    @State private var cachedHasResolvedHost: Bool = false
+    @State private var cachedPathExistsOnDisk: Bool = false
 
     public init(session: AgentSession, hideProjectPaths: Bool = false) {
         self.session = session
         self.hideProjectPaths = hideProjectPaths
+        self._cachedHostAppName = State(initialValue: session.hostApp?.displayName ?? "Host App")
     }
 
-    private var runningApp: NSRunningApplication? {
-        HostAppResolver.resolveRunningApplication(for: session)
-    }
-
-    private var hostAppName: String {
-        runningApp?.localizedName ?? session.hostApp?.displayName ?? "Host App"
-    }
-
-    private var hasResolvedHost: Bool {
-        runningApp != nil
+    private var resolutionKey: String {
+        let pids = session.associatedProcesses.map { String($0.pid) }.joined(separator: ",")
+        return "\(session.id)|\(session.pid ?? -1)|\(session.hostApp?.displayName ?? "")|\(session.projectPath?.path ?? "")|\(pids)"
     }
 
     private var resolvedProjectPath: String? {
         session.projectPath?.path
     }
 
-    private var pathExistsOnDisk: Bool {
-        guard let path = resolvedProjectPath else { return false }
-        return FileManager.default.fileExists(atPath: path)
-    }
-
     private var effectivePID: Int? {
         session.pid ?? session.associatedProcesses.first.map { Int($0.pid) }
+    }
+
+    private func refreshResolvedState() {
+        let resolvedApp = HostAppResolver.resolveRunningApplication(for: session)
+        cachedHasResolvedHost = resolvedApp != nil
+        cachedHostAppName = resolvedApp?.localizedName ?? session.hostApp?.displayName ?? "Host App"
+        if let path = resolvedProjectPath {
+            cachedPathExistsOnDisk = FileManager.default.fileExists(atPath: path)
+        } else {
+            cachedPathExistsOnDisk = false
+        }
     }
 
     public var body: some View {
@@ -242,17 +247,17 @@ public struct SessionActionsView: View {
             HStack(spacing: 8) {
                 // Action 1: Focus Host App (Micro-glass button with hover state)
                 MicroGlassActionButton(
-                    title: "Focus \(hostAppName)",
+                    title: "Focus \(cachedHostAppName)",
                     systemImage: "arrow.up.forward.app",
-                    isEnabled: hasResolvedHost,
-                    helpText: hasResolvedHost ? "Activate \(hostAppName) on this Mac" : "Host application is not currently running",
-                    accessibilityLabel: "Focus host application \(hostAppName)"
+                    isEnabled: cachedHasResolvedHost,
+                    helpText: cachedHasResolvedHost ? "Activate \(cachedHostAppName) on this Mac" : "Host application is not currently running",
+                    accessibilityLabel: "Focus host application \(cachedHostAppName)"
                 ) {
                     let success = HostAppResolver.focusHostApp(for: session)
                     if success {
-                        flashFeedback("Focused \(hostAppName)")
+                        flashFeedback("Focused \(cachedHostAppName)")
                     } else {
-                        flashFeedback("Could not focus \(hostAppName)")
+                        flashFeedback("Could not focus \(cachedHostAppName)")
                     }
                 }
 
@@ -260,8 +265,8 @@ public struct SessionActionsView: View {
                 MicroGlassActionButton(
                     title: "Finder",
                     systemImage: "folder",
-                    isEnabled: pathExistsOnDisk,
-                    helpText: pathExistsOnDisk ? "Reveal repository folder in Finder" : (resolvedProjectPath == nil ? "No repository path available" : "Folder not found on disk"),
+                    isEnabled: cachedPathExistsOnDisk,
+                    helpText: cachedPathExistsOnDisk ? "Reveal repository folder in Finder" : (resolvedProjectPath == nil ? "No repository path available" : "Folder not found on disk"),
                     accessibilityLabel: "Reveal repository in Finder"
                 ) {
                     if Self.revealInFinder(for: session) {
@@ -339,8 +344,10 @@ public struct SessionActionsView: View {
                     HStack(spacing: 3.5) {
                         Image(systemName: isError ? "exclamationmark.circle" : "checkmark")
                             .font(.system(size: 8, weight: .bold))
+                            .accessibilityHidden(true)
                         Text(feedback)
                             .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
                     }
                     .foregroundStyle(isError ? Color.orange : Color.secondary)
                     .padding(.horizontal, 6)
@@ -354,16 +361,29 @@ public struct SessionActionsView: View {
                             .strokeBorder(isError ? Color.orange.opacity(0.20) : Color.primary.opacity(0.08), lineWidth: 0.5)
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(feedback)
                 }
             }
         }
         .padding(.vertical, 2)
+        .task(id: resolutionKey) {
+            refreshResolvedState()
+        }
     }
 
     private func flashFeedback(_ message: String) {
         withAnimation(.easeInOut(duration: 0.15)) {
             feedbackText = message
         }
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.medium
+            ]
+        )
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_800_000_000)
             withAnimation(.easeInOut(duration: 0.25)) {
