@@ -856,27 +856,81 @@ thead th {
 
 }
 
-/* User-supplied desktop captures retain the original wallpaper and native glass.
-   Presentation crops leave the source screenshots intact for full-size viewing. */
-.desktop-capture {
-  display:block;
-  position:relative;
-  overflow:hidden;
-  width:100%;
-  aspect-ratio:500/980;
-  border-radius:16px;
-  background:#102535;
+/* Clean v2.5.0 native Retina captures & wide comparison panels */
+.clean-capture {
+  width: 100%;
+  height: auto;
+  border-radius: 18px;
 }
-.desktop-capture img {
-  position:absolute;
-  top:0;
-  left:-236%;
-  width:384%;
-  max-width:none;
-  height:auto;
-  border-radius:0;
-  box-shadow:none;
+html, body {
+  overflow-x: clip;
 }
-.hero-product { width:100%; max-width:400px; justify-self:end }
-.capture-usage { aspect-ratio:500/740 }
-.capture-storage { aspect-ratio:500/460 }
+.hero-copy, .feature-copy, .privacy-copy, .install-copy, .provider-table {
+  min-width: 0;
+}
+.hero-providers {
+  font-size: 15px;
+  color: var(--muted);
+  margin: -16px 0 28px;
+}
+.attention-band {
+  padding-block: 80px;
+  border-top: 1px solid var(--rule);
+}
+.attention-heading {
+  max-width: 720px;
+  margin-bottom: 40px;
+}
+.attention-heading .eyebrow {
+  margin-bottom: 20px;
+}
+.attention-heading p:not(.eyebrow) {
+  margin-top: 20px;
+  color: var(--muted);
+  font-size: 17px;
+}
+.attention-heading code,
+.feature-copy code,
+.provider-table code,
+.privacy-copy code,
+figcaption code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  color: var(--ink);
+}
+.feature-wide {
+  display: block;
+}
+.feature-copy-wide {
+  max-width: 680px;
+  margin-bottom: 40px;
+}
+.feature-copy-wide .eyebrow {
+  margin-bottom: 20px;
+}
+.feature-copy-wide h3 {
+  margin-bottom: 20px;
+}
+.feature-copy-wide p:not(.eyebrow) {
+  color: var(--muted);
+  font-size: 17px;
+}
+.wide-figure {
+  width: 100%;
+}
+.wide-capture {
+  width: 100%;
+  height: auto;
+  border-radius: 16px;
+}
+.wide-figure figcaption {
+  margin-top: 14px;
+  font-size: 12px;
+}
+.hero-product { width:100%; max-width:410px; justify-self:end }
+@media(max-width:760px) {
+  .attention-band { padding-block: 56px }
+  .hero-product { max-width: 340px; justify-self: center; grid-column: 1 / -1 }
+  .feature-image, .quota .usage { max-width: 340px; justify-self: center; grid-column: 1 / -1 }
+  .provider-table { overflow-x: auto }
+}

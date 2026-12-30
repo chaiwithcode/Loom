@@ -38,6 +38,19 @@ This document records the origin, verification, and trademark ownership of third
 - **SVG SHA-256**: `a3101f3047a119aa11825ad9369510f0c472428c8c52d420e31bc62db44a8364`
 - **PDF SHA-256**: `4b07b198a53cfcd711b304a6129920fe7cd3028abee8eaa7211517ae1447bd9e`
 - **Collection license**: MIT; notice preserved in `Resources/ProviderSources/LICENSE.lobehub`.
+
+---
+
+### 4. T3 Code
+
+- **Provider**: T3 Code
+- **Local Filename**: `Resources/provider-t3code.png`
+- **Added In**: Commit `b10ce9ff4bc8ee058edef3ab35b82835288292ce` (`2026-11-01`)
+- **Asset Format**: `256 × 256` RGBA PNG (`32,056` bytes)
+- **Rendering Style**: Original image rendering with subtle rounded corners in provider headers, pills, Storage, and Settings.
+- **SHA-256 Checksum**:
+  `3b4fa1bbaf6b9d8f0b00c47b9c6d2e1983d0004c0a4e7527877f64cb73ab71fa`
+- **Trademark Notice**: T3 Code and its logo remain the intellectual property of their respective owners. Loom uses this mark referentially to identify local sessions and storage.
 - **Trademark ownership**: Claude Code and its logo remain trademarks of Anthropic, PBC. Use identifies a supported provider and implies no affiliation or endorsement.
 
 ---
