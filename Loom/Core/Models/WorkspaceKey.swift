@@ -40,25 +40,42 @@ public enum WorkspaceKey: Sendable {
 
         guard expanded.hasPrefix("/") else { return nil }
 
-        var url = URL(fileURLWithPath: expanded).standardizedFileURL
+        let lexical = canonicalizeLexicalPath(expanded)
+        var url = URL(fileURLWithPath: lexical).standardizedFileURL
         if resolveSymlinks {
             url = url.resolvingSymlinksInPath().standardizedFileURL
         }
 
-        let normalized = url.path
+        let normalized = canonicalizeLexicalPath(url.path)
         guard !normalized.isEmpty, normalized != "/" else { return nil }
 
         if excludingHome {
-            var homeURL = homeDirectory.standardizedFileURL
+            var homeURL = URL(fileURLWithPath: canonicalizeLexicalPath(homeDirectory.path)).standardizedFileURL
             if resolveSymlinks {
                 homeURL = homeURL.resolvingSymlinksInPath().standardizedFileURL
             }
-            if normalized == homeURL.path {
+            if normalized == canonicalizeLexicalPath(homeURL.path) {
                 return nil
             }
         }
 
         return normalized
+    }
+
+    private static func canonicalizeLexicalPath(_ path: String) -> String {
+        var components: [Substring] = []
+        for component in path.split(separator: "/", omittingEmptySubsequences: true) {
+            if component == "." {
+                continue
+            } else if component == ".." {
+                if !components.isEmpty {
+                    components.removeLast()
+                }
+            } else {
+                components.append(component)
+            }
+        }
+        return components.isEmpty ? "/" : "/" + components.joined(separator: "/")
     }
 
     public static func normalize(
