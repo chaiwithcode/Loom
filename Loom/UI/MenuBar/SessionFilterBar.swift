@@ -264,9 +264,9 @@ public struct SessionFilterBar: View {
                     ForEach(SessionFilterCriterion.allCases) { criterion in
                         filterPill(criterion)
                     }
-                    Spacer(minLength: 0)
                 }
                 .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -278,6 +278,7 @@ public struct SessionFilterBar: View {
                         filterPill(.recent)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal, 16)

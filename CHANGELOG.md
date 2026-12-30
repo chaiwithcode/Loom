@@ -5,6 +5,14 @@ All notable changes to Loom are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.1] - 2026-12-30
+
+### Fixed
+- **macOS 26 Native Liquid Glass Regression (Linked SDK)**: Forced SwiftPM's `--build-system native` backend in `scripts/build-app.sh` and added `xcrun vtool -show-build` SDK preflight gates in `scripts/build-app.sh`, `scripts/release-package.sh`, and CI. Xcode 27.2 / Swift 6.4.2's default `swiftbuild` backend had stamped `LC_BUILD_VERSION.sdk = 14.0` from `Package.swift` on v2.2.1–v2.4.0, forcing macOS 26 into pre-Tahoe compatibility mode and disabling native Liquid Glass, rounded popover corners, segmented control styling, and glass header buttons.
+- **Popover Anchoring & Sizing**: Prevented inactive `ZStack` tabs from propagating taller heights inside `MenuBarExtra(.window)` (eliminating blank vertical gaps above/below shorter tabs such as Sessions), raised minimum popover width to `400pt` (`420pt` ideal) to stop narrow 320pt wrapping, prioritized single-row provider pills in `ViewThatFits`, and left-aligned wrapped filter pills.
+- **Settings Appearance, Focus & Sizing**: Replaced `.hudWindow` + transparent window chrome with native `windowBackground` material and clean non-nested card surfaces, fixed tab-bar keyboard focus so focus follows selection (removing the stuck blue ring on `General` when another tab is selected) without disabling focus rings or VoiceOver, tightened default window height from `710pt` to `500pt`, and constrained trailing pickers with `.fixedSize()`.
+- **Usage Burn-Rate Noise & Availability Semantics**: Raised `ProviderUsageSnapshot.withObservedPacing` minimum sample interval from `30s` to `300s` (5 minutes) and suppressed sub-2% positive deltas so 1% integer-percent ticks no longer emit bogus ~59%/h spikes; hid `0%/h` badge clutter; and distinguished local provider availability from quota availability in Usage headers (`No local quota`, `Quota unavailable`, `Quota error`).
+
 ## [2.4.0] - 2026-12-30
 
 ### Fixed

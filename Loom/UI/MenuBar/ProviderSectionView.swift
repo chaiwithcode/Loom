@@ -57,13 +57,25 @@ public struct ProviderSectionView: View {
         self.onAfterLaunchApp = onAfterLaunchApp
     }
 
-    private var status: (label: String, color: Color) {
-        if !snapshot.isEnabled { return ("Disabled", .secondary) }
-        if snapshot.isRefreshing || snapshot.availability == .unknown { return ("Checking", .secondary) }
-        if snapshot.errorMessage != nil { return ("Error", .red) }
-        if snapshot.availability.isDegraded { return ("Degraded", .orange) }
-        if snapshot.availability.isAvailable { return ("Available", .green) }
-        return ("Unavailable", .red)
+    private var status: (label: String, color: Color, help: String) {
+        if !snapshot.isEnabled { return ("Disabled", .secondary, "Monitoring is disabled for this provider") }
+        if snapshot.isRefreshing || snapshot.availability == .unknown { return ("Checking", .secondary, "Checking local provider status") }
+        if snapshot.errorMessage != nil { return ("Error", .red, "Local discovery error") }
+        if snapshot.availability.isDegraded { return ("Degraded", .orange, "Provider discovery is degraded") }
+        if showsUsage && snapshot.usage == nil {
+            if snapshot.id == .claude || snapshot.id == .t3Code {
+                return ("No local quota", .secondary, "Provider is monitored for sessions, but does not expose local quota telemetry")
+            }
+            if snapshot.id == .antigravity && Self.isAppNotRunningUsageMessage(snapshot.usageErrorMessage) {
+                return ("Quota unavailable", .secondary, "Provider is monitored for sessions; open the Antigravity desktop app to read quota telemetry")
+            }
+            if snapshot.usageErrorMessage != nil {
+                return ("Quota error", .orange, "Could not fetch quota telemetry")
+            }
+            return ("No quota data", .secondary, "No quota reading is currently available")
+        }
+        if snapshot.availability.isAvailable { return ("Available", .green, "Local provider availability; this does not confirm account authentication") }
+        return ("Unavailable", .red, "Provider is currently unavailable")
     }
 
     private var visibleSessions: [AgentSession] {
@@ -553,7 +565,7 @@ public struct ProviderSectionView: View {
         .padding(.horizontal, 5.5)
         .padding(.vertical, 1.5)
         .background(status.color.opacity(0.10), in: Capsule())
-        .help("Local provider availability; this does not confirm account authentication")
+        .help(status.help)
     }
 
     @ViewBuilder

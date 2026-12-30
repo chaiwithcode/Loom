@@ -116,8 +116,8 @@ public final class DockController: NSObject, NSApplicationDelegate {
             initialTab: effectiveTab,
             initialProviderID: providerID
         )
-        let minContentSize = NSSize(width: 640, height: 460)
-        let defaultContentSize = NSSize(width: 660, height: 710)
+        let minContentSize = NSSize(width: 620, height: 440)
+        let defaultContentSize = NSSize(width: 660, height: 548)
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: defaultContentSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -128,8 +128,8 @@ public final class DockController: NSObject, NSApplicationDelegate {
         window.minSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: minContentSize)).size
         window.center()
         window.title = "Loom Settings"
-        window.isOpaque = false
-        window.backgroundColor = .clear
+        window.isOpaque = true
+        window.backgroundColor = .windowBackgroundColor
         window.contentView = NSHostingView(rootView: contentView)
         window.isReleasedWhenClosed = false
         window.delegate = self

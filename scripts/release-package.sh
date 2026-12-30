@@ -14,7 +14,7 @@ if [[ -f "${ROOT_DIR}/.release.local" ]]; then
     source "${ROOT_DIR}/.release.local"
 fi
 
-VERSION="${1:-${VERSION:-2.4.0}}"
+VERSION="${1:-${VERSION:-2.4.1}}"
 SKIP_NOTARIZATION="${SKIP_NOTARIZATION:-0}"
 for arg in "$@"; do
     if [[ "${arg}" == "--skip-notarization" ]]; then
@@ -88,6 +88,24 @@ fi
 # Step 2: Build and package Loom.app
 echo "==> Step 2: Building and packaging .build/Loom.app..."
 bash "${ROOT_DIR}/scripts/build-app.sh"
+
+# Preflight: ensure release executable linked SDK supports native Liquid Glass on macOS 26+ SDKs
+echo "==> Step 2.1: Verifying linked macOS SDK version via vtool..."
+HOST_SDK="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
+HOST_SDK_MAJOR="${HOST_SDK%%.*}"
+LINKED_SDK="$(xcrun vtool -show-build "${APP_BUNDLE}/Contents/MacOS/Loom" | awk '/^[[:space:]]*sdk[[:space:]]+/ { print $2; exit }')"
+LINKED_SDK_MAJOR="${LINKED_SDK%%.*}"
+echo "    Host macOS SDK: ${HOST_SDK:-unknown}, Loom linked SDK: ${LINKED_SDK:-unknown}"
+if [[ -z "${LINKED_SDK}" ]]; then
+    echo "ERROR: Could not determine linked macOS SDK version for ${APP_BUNDLE}/Contents/MacOS/Loom" >&2
+    exit 1
+fi
+if [[ "${HOST_SDK_MAJOR}" =~ ^[0-9]+$ && "${HOST_SDK_MAJOR}" -ge 26 ]]; then
+    if [[ ! "${LINKED_SDK_MAJOR}" =~ ^[0-9]+$ || "${LINKED_SDK_MAJOR}" -lt 26 ]]; then
+        echo "ERROR: Release binary linked SDK (${LINKED_SDK}) is below 26.0 on a macOS ${HOST_SDK} SDK host." >&2
+        exit 1
+    fi
+fi
 
 # Step 3: Notarization & Stapling (if credentials provided)
 if [[ -n "${NOTARY_PROFILE}" ]] || [[ -n "${NOTARY_KEY_ID}" && -n "${NOTARY_ISSUER_ID}" && -n "${NOTARY_KEY_FILE}" ]]; then

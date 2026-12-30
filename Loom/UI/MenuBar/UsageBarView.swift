@@ -54,10 +54,24 @@ public struct UsageBarView: View {
 
     private func pacingStatus(at now: Date) -> QuotaPacing? {
         guard !isStale, errorMessage == nil, let pacing = bucket.observedPacing,
+              pacing.usedFractionPerHour > 0,
               pacing.resetsAt > now,
               now.timeIntervalSince(pacing.observedAt) >= 0,
               now.timeIntervalSince(pacing.observedAt) <= 600 else { return nil }
         return pacing
+    }
+
+    private func pacingIntervalDescription(_ interval: TimeInterval) -> String {
+        let minutes = Int((interval / 60).rounded())
+        if minutes >= 60 {
+            let hours = minutes / 60
+            let rem = minutes % 60
+            return rem > 0 ? "\(hours)h \(rem)m" : "\(hours)h"
+        }
+        if minutes >= 1 {
+            return "\(minutes)m"
+        }
+        return "\(Int(interval)) seconds"
     }
 
     /// Formats exact reset date and time.
@@ -132,7 +146,7 @@ public struct UsageBarView: View {
                         Capsule()
                             .strokeBorder(Color.secondary.opacity(0.20), lineWidth: 0.5)
                     )
-                    .help("Observed consumption rate over the last \(Int(pacing.sampleInterval)) seconds; this is not a forecast.")
+                    .help("Observed consumption rate over the last \(pacingIntervalDescription(pacing.sampleInterval)); this is not a forecast.")
                 }
             }
 

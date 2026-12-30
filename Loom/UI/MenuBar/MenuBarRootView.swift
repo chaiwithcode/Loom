@@ -163,7 +163,8 @@ public struct MenuBarRootView: View {
                             }
                         }
                         .id(scrollId(for: tab))
-                        .frame(height: viewportHeight(for: tab))
+                        .frame(height: selectedTab == tab ? viewportHeight(for: tab) : 0, alignment: .top)
+                        .clipped()
                         .opacity(selectedTab == tab ? 1 : 0)
                         .environment(\.loomGlassEnabled, selectedTab == tab)
                         .environment(\.loomTabActive, selectedTab == tab)
@@ -202,7 +203,7 @@ public struct MenuBarRootView: View {
                     .background(MenuHeightReader(part: "footer"))
             }
         }
-        .frame(minWidth: 320, idealWidth: 420, maxWidth: 520)
+        .frame(minWidth: 400, idealWidth: 420, maxWidth: 460, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .background { LoomPanelMaterial() }
         .background(MenuScreenHeightReader { height in
@@ -261,15 +262,23 @@ public struct MenuBarRootView: View {
 
     @ViewBuilder
     private func providerSelector(snapshots: [ProviderSnapshot], allSessionCount: Int) -> some View {
-        let pills = VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+        let singleRow = HStack(spacing: 5) {
+            allProviderButton(sessionCount: allSessionCount, snapshots: snapshots)
+            ForEach(snapshots) { snapshot in
+                providerButton(for: snapshot)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+
+        let wrappedRows = VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
                 allProviderButton(sessionCount: allSessionCount, snapshots: snapshots)
                 ForEach(Array(snapshots.prefix(2))) { snapshot in
                     providerButton(for: snapshot)
                 }
             }
             if snapshots.count > 2 {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     ForEach(Array(snapshots.dropFirst(2))) { snapshot in
                         providerButton(for: snapshot)
                     }
@@ -279,20 +288,20 @@ public struct MenuBarRootView: View {
         .fixedSize(horizontal: true, vertical: false)
 
         ViewThatFits(in: .horizontal) {
-            pills
+            singleRow
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+
+            wrappedRows
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 4)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    allProviderButton(sessionCount: allSessionCount, snapshots: snapshots)
-                    ForEach(snapshots) { snapshot in
-                        providerButton(for: snapshot)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
+                singleRow
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
             }
         }
         .accessibilityElement(children: .contain)

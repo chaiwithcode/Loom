@@ -66,6 +66,12 @@ check "build-app asserts arm64 for app and widget" \
     "grep -q 'lipo -archs' scripts/build-app.sh && grep -q 'assert_arm64_binary \"\${MACOS_DIR}/Loom\"' scripts/build-app.sh && grep -q 'assert_arm64_binary \"\${WIDGET_APPEX}/Contents/MacOS/LoomWidgetExtension\"' scripts/build-app.sh"
 check "build-app verifies embedded widget version parity" \
     "grep -q 'WIDGET_SHORT_VER.*APP_SHORT_VER' scripts/build-app.sh && grep -q 'WIDGET_BUILD_VER.*APP_BUILD_VER' scripts/build-app.sh"
+check "build-app forces native build system and checks linked SDK via vtool" \
+    "grep -q -- '--build-system native' scripts/build-app.sh && grep -q 'assert_macos_sdk_version \"\${MACOS_DIR}/Loom\"' scripts/build-app.sh && grep -q 'assert_macos_sdk_version \"\${WIDGET_APPEX}/Contents/MacOS/LoomWidgetExtension\"' scripts/build-app.sh"
+check "release-package verifies linked SDK via vtool without hardcoding 27.2" \
+    "grep -q 'xcrun vtool -show-build' scripts/release-package.sh && grep -q -- '-lt 26' scripts/release-package.sh && ! grep -q '27\.2' scripts/release-package.sh"
+check "release.sh verifies archived app minos 14.0 and linked SDK >= 26" \
+    "grep -q 'xcrun vtool -show-build' scripts/release.sh && grep -q 'minos_ver' scripts/release.sh && grep -q -- '-lt 26' scripts/release.sh && ! grep -q '27\.2' scripts/release.sh"
 check "release-package refuses to overwrite a canonical ZIP" \
     "grep -q 'Canonical ZIP already exists' scripts/release-package.sh"
 check "release-package refuses to overwrite a canonical DMG" \
@@ -380,6 +386,14 @@ exit 0
 MOCK
 cat > "${MOCK_BIN}/xcrun" <<'MOCK'
 #!/bin/sh
+if [ "$1" = "--sdk" ] && [ "$3" = "--show-sdk-version" ]; then
+  echo "${MOCK_HOST_SDK:-27.2}"
+elif [ "$1" = "vtool" ] && [ "$2" = "-show-build" ]; then
+  echo "Load command 11"
+  echo " platform MACOS"
+  echo "    minos ${MOCK_MINOS:-14.0}"
+  echo "      sdk ${MOCK_LINKED_SDK:-27.2}"
+fi
 exit 0
 MOCK
 cat > "${MOCK_BIN}/spctl" <<'MOCK'
@@ -444,6 +458,54 @@ fi
 
 check "pages staging simulation and invariants" \
     "bash scripts/verify-pages-staging.sh >/dev/null 2>&1"
+
+# Behavioral regression test for linked SDK guard logic (minos 14.0 + sdk >= 26 without hardcoding 27.2).
+sdk_guard_probe() {
+    local host_sdk="$1"
+    local minos_ver="$2"
+    local linked_sdk="$3"
+    local host_major="${host_sdk%%.*}"
+    local linked_major="${linked_sdk%%.*}"
+    [[ "${minos_ver}" == "14.0" ]] || return 1
+    [[ -n "${linked_sdk}" ]] || return 1
+    if [[ "${host_major}" =~ ^[0-9]+$ && "${host_major}" -ge 26 ]]; then
+        [[ "${linked_major}" =~ ^[0-9]+$ && "${linked_major}" -ge 26 ]] || return 1
+    fi
+    return 0
+}
+check "SDK guard rejects linked sdk 14.0 on host sdk 27.2" \
+    "! sdk_guard_probe 27.2 14.0 14.0"
+check "SDK guard rejects drifted minos 15.0" \
+    "! sdk_guard_probe 27.2 15.0 27.2"
+check "SDK guard accepts sdk 26.5, 27.2, and future 28.0" \
+    "sdk_guard_probe 26.5 14.0 26.5 && sdk_guard_probe 27.2 14.0 27.2 && sdk_guard_probe 28.0 14.0 28.0"
+check "SDK guard rejects legacy sdk 15.5 on host sdk 26.0" \
+    "! sdk_guard_probe 26.0 14.0 15.5"
+
+# End-to-end negative test: release.sh must refuse an archived app linked against sdk 14.0 on host sdk 27.2.
+if (cd "${PUBLISH_FIXTURE}/repo" && MOCK_GH_RELEASE_EXISTS=0 MOCK_HOST_SDK=27.2 MOCK_LINKED_SDK=14.0 GH_LOG="${TEST_TMP}/gh-sdk.log" PATH="${MOCK_BIN}:${PATH}" bash scripts/release.sh 9.9 --publish --dry-run) >"${TEST_TMP}/publish-bad-sdk.out" 2>&1; then
+    echo "Checking release.sh rejects archived sdk 14.0 end-to-end... [FAIL]"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+elif grep -q 'linked SDK (14.0) < 26.0' "${TEST_TMP}/publish-bad-sdk.out"; then
+    echo "Checking release.sh rejects archived sdk 14.0 end-to-end... [PASS]"
+    PASS_COUNT=$((PASS_COUNT + 1))
+else
+    echo "Checking release.sh rejects archived sdk 14.0 end-to-end... [FAIL]"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+fi
+
+# Also verify the real packaged RC ZIP if present in dist/.
+if [[ -f "dist/Loom-2.4.1-macOS.zip" ]]; then
+    RC_EXTRACT="${TEST_TMP}/rc-sdk-check"
+    mkdir -p "${RC_EXTRACT}"
+    ditto -x -k "dist/Loom-2.4.1-macOS.zip" "${RC_EXTRACT}"
+    RC_VTOOL="$(xcrun vtool -show-build "${RC_EXTRACT}/Loom.app/Contents/MacOS/Loom" 2>/dev/null || true)"
+    RC_MINOS="$(awk '/^[[:space:]]*minos[[:space:]]+/ { print $2; exit }' <<<"${RC_VTOOL}")"
+    RC_SDK="$(awk '/^[[:space:]]*sdk[[:space:]]+/ { print $2; exit }' <<<"${RC_VTOOL}")"
+    HOST_SDK_NOW="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
+    check "packaged dist/Loom-2.4.1-macOS.zip passes SDK guard (${RC_MINOS} / ${RC_SDK})" \
+        "sdk_guard_probe '${HOST_SDK_NOW}' '${RC_MINOS}' '${RC_SDK}'"
+fi
 
 rm -rf "${TEST_TMP}"
 trap - EXIT INT TERM

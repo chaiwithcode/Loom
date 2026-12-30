@@ -1178,6 +1178,24 @@ final class UsageEngineTests: XCTestCase {
         XCTAssertNotNil(store.providerSnapshots.first?.usage?.primaryBucket?.observedPacing)
     }
 
+    func testObservedPacingSuppressesShortIntervalsAndOnePercentQuantizationNoise() {
+        let base = pacingSnapshot(used: 0.42, at: 600)
+        // 1% tick in ~61s (reproduces the real v2.4.0 59.1%/h spike)
+        let onePercentShort = pacingSnapshot(used: 0.43, at: 661)
+        XCTAssertNil(onePercentShort.withObservedPacing(comparedTo: base).primaryBucket?.observedPacing)
+        // 1% tick even over a full 5m interval is suppressed (< 2% delta)
+        let onePercentFiveMin = pacingSnapshot(used: 0.43, at: 900)
+        XCTAssertNil(onePercentFiveMin.withObservedPacing(comparedTo: base).primaryBucket?.observedPacing)
+        // Large delta over a short 2m interval is still suppressed (< 5m window)
+        let largeDeltaShort = pacingSnapshot(used: 0.47, at: 720)
+        XCTAssertNil(largeDeltaShort.withObservedPacing(comparedTo: base).primaryBucket?.observedPacing)
+        // 5% delta over a 5m interval is reported accurately (60%/h)
+        let realConsumption = pacingSnapshot(used: 0.47, at: 900)
+        let pacing = realConsumption.withObservedPacing(comparedTo: base).primaryBucket?.observedPacing
+        XCTAssertNotNil(pacing)
+        XCTAssertEqual(pacing?.usedFractionPerHour ?? -1, 0.6, accuracy: 0.000001)
+    }
+
 }
 
 // MARK: - Mock Transports & Test Doubles
