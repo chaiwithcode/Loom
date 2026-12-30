@@ -87,6 +87,18 @@ jobs:
             swiftpm-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and package
         run: bash scripts/build-app.sh
+      - name: Verify linked macOS SDK
+        run: |
+          set -euo pipefail
+          HOST_SDK="$(xcrun --sdk macosx --show-sdk-version)"
+          LINKED_SDK="$(xcrun vtool -show-build .build/Loom.app/Contents/MacOS/Loom | awk '/^[[:space:]]*sdk[[:space:]]+/ { print $2; exit }')"
+          echo "Host SDK: ${HOST_SDK}, Linked SDK: ${LINKED_SDK}"
+          HOST_MAJOR="${HOST_SDK%%.*}"
+          LINKED_MAJOR="${LINKED_SDK%%.*}"
+          if [ "${HOST_MAJOR}" -ge 26 ] && [ "${LINKED_MAJOR}" -lt 26 ]; then
+            echo "::error::Loom binary linked SDK (${LINKED_SDK}) < 26 on host SDK ${HOST_SDK}"
+            exit 1
+          fi
       # The discovery smoke test requires a local Antigravity installation/store.
       # Keep test in source; this job does not claim live-database coverage.
       # Portable tests run both LoomCoreTests and all 21 LoomRegressionTests.

@@ -8,9 +8,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
 echo "==> Building Loom (release)..."
-swift build --disable-sandbox -c release
+# Force SwiftPM's native build system so LC_BUILD_VERSION.sdk matches the active macOS SDK
+# (Xcode 27 / Swift 6.4's swiftbuild backend stamps sdk=14.0 from Package.swift platforms,
+# which disables macOS 26 native Liquid Glass compatibility mode at runtime).
+swift build --disable-sandbox --build-system native -c release
 
-BIN_PATH="$(swift build --disable-sandbox -c release --show-bin-path)"
+BIN_PATH="$(swift build --disable-sandbox --build-system native -c release --show-bin-path)"
 EXECUTABLE="${BIN_PATH}/Loom"
 
 if [[ ! -f "${EXECUTABLE}" ]]; then
@@ -106,9 +109,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.4.0</string>
+    <string>2.4.1</string>
     <key>CFBundleVersion</key>
-    <string>10</string>
+    <string>11</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -169,9 +172,37 @@ assert_arm64_binary() {
     echo "    Verified ${label} architecture includes arm64"
 }
 
-echo "==> Verifying architecture and embedded widget version parity..."
+assert_macos_sdk_version() {
+    local binary="$1"
+    local label="$2"
+    if [[ ! -f "${binary}" ]]; then
+        echo "Error: ${label} binary not found at ${binary}" >&2
+        exit 1
+    fi
+    local host_sdk host_sdk_major vtool_out linked_sdk linked_sdk_major
+    host_sdk="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
+    host_sdk_major="${host_sdk%%.*}"
+    vtool_out="$(xcrun vtool -show-build "${binary}" 2>/dev/null || true)"
+    linked_sdk="$(awk '/^[[:space:]]*sdk[[:space:]]+/ { print $2; exit }' <<<"${vtool_out}")"
+    if [[ -z "${linked_sdk}" ]]; then
+        echo "Error: Could not read linked macOS SDK version from ${label} (${binary})." >&2
+        exit 1
+    fi
+    linked_sdk_major="${linked_sdk%%.*}"
+    if [[ -n "${host_sdk_major}" && "${host_sdk_major}" =~ ^[0-9]+$ && "${host_sdk_major}" -ge 26 ]]; then
+        if [[ ! "${linked_sdk_major}" =~ ^[0-9]+$ || "${linked_sdk_major}" -lt 26 ]]; then
+            echo "Error: ${label} is linked with macOS SDK ${linked_sdk} while host SDK is ${host_sdk}. Native Liquid Glass requires linked SDK >= 26.0." >&2
+            exit 1
+        fi
+    fi
+    echo "    Verified ${label} linked macOS SDK: ${linked_sdk} (host SDK: ${host_sdk:-unknown})"
+}
+
+echo "==> Verifying architecture, linked SDK, and embedded widget version parity..."
 assert_arm64_binary "${MACOS_DIR}/Loom" "Loom"
 assert_arm64_binary "${WIDGET_APPEX}/Contents/MacOS/LoomWidgetExtension" "LoomWidgetExtension"
+assert_macos_sdk_version "${MACOS_DIR}/Loom" "Loom"
+assert_macos_sdk_version "${WIDGET_APPEX}/Contents/MacOS/LoomWidgetExtension" "LoomWidgetExtension"
 
 WIDGET_PLIST="${WIDGET_APPEX}/Contents/Info.plist"
 if [[ ! -f "${WIDGET_PLIST}" ]]; then

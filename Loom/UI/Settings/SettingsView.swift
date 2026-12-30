@@ -38,6 +38,7 @@ public struct SettingsView: View {
     @Bindable var settings: LoomSettings
     var store: SessionStore?
     @State private var selectedTab: SettingsTab
+    @FocusState private var focusedTab: SettingsTab?
 
     public init(
         settings: LoomSettings,
@@ -61,6 +62,7 @@ public struct SettingsView: View {
                         ForEach(SettingsTab.allCases) { tab in
                             Button {
                                 selectedTab = tab
+                                focusedTab = tab
                             } label: {
                                 VStack(spacing: 4) {
                                     Image(systemName: tab.symbolName)
@@ -78,6 +80,17 @@ public struct SettingsView: View {
                                 .contentShape(RoundedRectangle(cornerRadius: 11))
                             }
                             .buttonStyle(.plain)
+                            .focused($focusedTab, equals: tab)
+                            .onKeyPress(.leftArrow) {
+                                stepSelectedTab(by: -1)
+                                focusedTab = selectedTab
+                                return .handled
+                            }
+                            .onKeyPress(.rightArrow) {
+                                stepSelectedTab(by: 1)
+                                focusedTab = selectedTab
+                                return .handled
+                            }
                             .accessibilityLabel(tab.rawValue)
                             .accessibilityAddTraits(selectedTab == tab ? [.isSelected] : [])
                             .accessibilityValue(selectedTab == tab ? "Selected" : "")
@@ -87,15 +100,6 @@ public struct SettingsView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 10)
                     .padding(.bottom, 8)
-                    .focusable(true)
-                    .onKeyPress(.leftArrow) {
-                        stepSelectedTab(by: -1)
-                        return .handled
-                    }
-                    .onKeyPress(.rightArrow) {
-                        stepSelectedTab(by: 1)
-                        return .handled
-                    }
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Settings Section")
                     .accessibilityIdentifier("picker-settings-tabs")
@@ -134,7 +138,7 @@ public struct SettingsView: View {
                 SettingsWindowBackdrop()
             }
         }
-        .frame(minWidth: 640, idealWidth: 660, minHeight: 460, idealHeight: 710)
+        .frame(minWidth: 620, idealWidth: 660, minHeight: 440, idealHeight: 548)
     }
 
     private func stepSelectedTab(by offset: Int) {
@@ -206,6 +210,7 @@ private struct GeneralSettingsTab: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
+                        .fixedSize()
                         .accessibilityIdentifier("picker-refresh-interval")
                         .accessibilityLabel("Refresh Interval")
                     }
@@ -223,6 +228,7 @@ private struct GeneralSettingsTab: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
+                        .fixedSize()
                         .accessibilityIdentifier("picker-menu-bar-status-mode")
                         .accessibilityLabel("Menu bar status display")
                     }
@@ -321,6 +327,7 @@ private struct ProvidersSettingsTab: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
+                    .fixedSize()
                     .accessibilityIdentifier("picker-default-provider")
                     .accessibilityLabel("Default Provider")
                 }
@@ -540,6 +547,7 @@ private struct SessionsSettingsTab: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
+                    .fixedSize()
                     .accessibilityIdentifier("picker-hide-finished-after")
                     .accessibilityLabel("Hide finished after")
                 }
@@ -655,12 +663,13 @@ private struct AboutSettingsTab: View {
 }
 
 
-/// AppKit owns the titled window; sample the desktop only behind its content.
+/// AppKit owns the titled window; use native window background material for balanced
+/// light/dark contrast without the washed-out grey cast of `.hudWindow`.
 private struct SettingsWindowBackdrop: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .hudWindow
-        view.blendingMode = .behindWindow
+        view.material = .windowBackground
+        view.blendingMode = .withinWindow
         view.state = .followsWindowActiveState
         return view
     }
@@ -719,10 +728,10 @@ struct SettingsSection<Content: View>: View {
             VStack(alignment: .leading, spacing: 14) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(15)
-                .loomGlassSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .loomCard(cornerRadius: 12)
                 .overlay {
                     if contrast == .increased {
-                        RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.6), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.6), lineWidth: 1)
                     }
                 }
         }

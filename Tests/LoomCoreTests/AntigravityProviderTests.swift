@@ -742,12 +742,35 @@ final class AntigravityProviderTests: XCTestCase {
         let availability = await provider.availability()
         XCTAssertEqual(availability, .available)
 
+        let now = Date()
         let sessions = try await provider.discoverSessions()
         for session in sessions {
             XCTAssertEqual(session.provider, ProviderID.antigravity)
             XCTAssertTrue(session.state == .working || session.state == .waiting || session.state == .idle || session.state == .finished || session.state == .unknown)
             XCTAssertNotNil(session.projectName)
-            XCTAssertNil(session.startedAt, "Discovered Antigravity sessions must have startedAt nil")
+
+            let processStartTimes = session.associatedProcesses.compactMap(\.startedAt)
+            if let startedAt = session.startedAt {
+                XCTAssertGreaterThan(startedAt.timeIntervalSince1970, 0, "startedAt must be a real post-epoch timestamp")
+                XCTAssertLessThanOrEqual(startedAt, now.addingTimeInterval(5.0), "startedAt must not be in the future")
+                if let earliestProcessStart = processStartTimes.min() {
+                    XCTAssertEqual(
+                        startedAt.timeIntervalSince1970,
+                        earliestProcessStart.timeIntervalSince1970,
+                        accuracy: 1.0,
+                        "startedAt must derive from the earliest associated kernel process start time"
+                    )
+                }
+            } else {
+                XCTAssertTrue(
+                    processStartTimes.isEmpty,
+                    "Sessions with process start times must propagate startedAt rather than dropping it to nil"
+                )
+            }
+
+            if let lastActivityAt = session.lastActivityAt {
+                XCTAssertLessThanOrEqual(lastActivityAt, now.addingTimeInterval(5.0), "lastActivityAt must not be in the future")
+            }
         }
     }
 

@@ -199,10 +199,14 @@ extension ProviderUsageSnapshot {
                    let used = bucket.usedFraction, let priorUsed = before.usedFraction,
                    used >= priorUsed {
                     let interval = updatedAt.timeIntervalSince(previous.updatedAt)
+                    let delta = used - priorUsed
                     let start = reset.addingTimeInterval(-Double(duration) * 60)
-                    if interval >= 30, updatedAt < reset, previous.updatedAt >= start {
+                    // Require at least a 5-minute window and suppress sub-2% positive noise so
+                    // 1% rounding ticks in integer-percent APIs never produce bogus ~60%/h spikes.
+                    let hasMeaningfulDelta = (delta == 0) || (delta >= 0.02)
+                    if interval >= 300, hasMeaningfulDelta, updatedAt < reset, previous.updatedAt >= start {
                         pacing = QuotaPacing(
-                            usedFractionPerHour: (used - priorUsed) * 3600 / interval,
+                            usedFractionPerHour: delta * 3600 / interval,
                             sampleInterval: interval,
                             observedAt: updatedAt,
                             resetsAt: reset

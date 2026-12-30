@@ -561,6 +561,27 @@ verify_archived_zip_bundle() {
             echo "ERROR: Archived LoomWidgetExtension version (${widget_short} / build ${widget_build}) does not match (${expected_version} / build ${expected_build})." >&2
             exit 1
         fi
+        local host_sdk host_sdk_major vtool_out minos_ver linked_sdk linked_sdk_major
+        host_sdk="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
+        host_sdk_major="${host_sdk%%.*}"
+        vtool_out="$(xcrun vtool -show-build "${extracted_app}/Contents/MacOS/Loom" 2>/dev/null || true)"
+        minos_ver="$(awk '/^[[:space:]]*minos[[:space:]]+/ { print $2; exit }' <<<"${vtool_out}")"
+        linked_sdk="$(awk '/^[[:space:]]*sdk[[:space:]]+/ { print $2; exit }' <<<"${vtool_out}")"
+        linked_sdk_major="${linked_sdk%%.*}"
+        if [[ "${minos_ver}" != "14.0" ]]; then
+            echo "ERROR: Archived Loom minos (${minos_ver:-unknown}) must be 14.0." >&2
+            exit 1
+        fi
+        if [[ -z "${linked_sdk}" ]]; then
+            echo "ERROR: Could not read linked macOS SDK version from archived Loom executable." >&2
+            exit 1
+        fi
+        if [[ "${host_sdk_major}" =~ ^[0-9]+$ && "${host_sdk_major}" -ge 26 ]]; then
+            if [[ ! "${linked_sdk_major}" =~ ^[0-9]+$ || "${linked_sdk_major}" -lt 26 ]]; then
+                echo "ERROR: Archived Loom linked SDK (${linked_sdk}) < 26.0 on host SDK ${host_sdk}; native Liquid Glass would be disabled." >&2
+                exit 1
+            fi
+        fi
     )
 }
 
