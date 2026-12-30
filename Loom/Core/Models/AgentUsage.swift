@@ -108,6 +108,13 @@ public enum QuotaSource: String, Codable, Hashable, Equatable, Sendable {
 
     public var displayName: String {
         switch self {
+        case .cli: return "Antigravity CLI"
+        case .desktop: return "Antigravity Desktop"
+        }
+    }
+
+    public var compactLabel: String {
+        switch self {
         case .cli: return "CLI"
         case .desktop: return "Desktop"
         }
@@ -120,6 +127,7 @@ public enum ProviderQuotaCapability: Hashable, Equatable, Sendable {
     case cliUnsupported
     case cliOptInRequired
     case desktopAppClosed
+    case desktopLoopbackAuthUnavailable
     case authenticationUnavailable
     case accountQuotaUnavailable
     case timeout
@@ -132,7 +140,7 @@ public enum ProviderQuotaCapability: Hashable, Equatable, Sendable {
     /// than a broken discovery pipeline or unexpected runtime fault.
     public var isExpectedLimitation: Bool {
         switch self {
-        case .available, .cliUnsupported, .cliOptInRequired, .desktopAppClosed, .accountQuotaUnavailable, .notSupported:
+        case .available, .cliUnsupported, .cliOptInRequired, .desktopAppClosed, .desktopLoopbackAuthUnavailable, .accountQuotaUnavailable, .notSupported:
             return true
         case .authenticationUnavailable, .timeout, .invalidResponse, .stale, .unavailable:
             return false
@@ -145,12 +153,13 @@ public enum ProviderQuotaCapability: Hashable, Equatable, Sendable {
         case .cliUnsupported: return "CLI unsupported"
         case .cliOptInRequired: return "CLI quota disabled (opt-in)"
         case .desktopAppClosed: return "Desktop app closed"
+        case .desktopLoopbackAuthUnavailable: return "Desktop loopback auth not exposed"
         case .authenticationUnavailable: return "Authentication unavailable"
         case .accountQuotaUnavailable: return "Account quota unavailable"
         case .timeout: return "Timed out"
         case .invalidResponse: return "Invalid response"
         case .stale(_, let source):
-            return source.map { "Stale (\($0.displayName))" } ?? "Stale"
+            return source.map { "Cached observation (\($0.compactLabel))" } ?? "Cached observation"
         case .notSupported: return "Not exposed locally"
         case .unavailable(let reason): return reason.isEmpty ? "Unavailable" : reason
         }

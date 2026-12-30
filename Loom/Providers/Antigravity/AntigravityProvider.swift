@@ -122,6 +122,9 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                 }
             } catch is CancellationError {
                 throw CancellationError()
+            } catch AntigravityUsageError.desktopLoopbackAuthUnavailable {
+                await storage.updateQuotaCapability(cliFailureCapability ?? .desktopLoopbackAuthUnavailable)
+                return nil
             } catch AntigravityUsageError.timeout {
                 await storage.updateQuotaCapability(.timeout)
                 throw AntigravityUsageError.timeout

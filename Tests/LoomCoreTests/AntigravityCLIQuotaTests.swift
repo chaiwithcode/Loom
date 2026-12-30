@@ -305,6 +305,109 @@ final class AntigravityCLIQuotaTests: XCTestCase {
         XCTAssertEqual(firstEvents.count, 1)
         XCTAssertTrue(secondEvents.isEmpty, "Switching from CLI to Desktop with same bucket/window must not duplicate threshold alerts")
     }
+
+    func testDesktopLoopbackV243WithoutCsrfTokenReportsHonestCapability() async {
+        // Simulates real Antigravity Desktop 2.43.1 process argv (--read_host_bridge_token_from_stdin, no --csrf_token)
+        let psStub = StubProcessExecutor(output: """
+        deepak  60357  1.0  2.0  12345  6789  ??  S  7:30PM  0:01.00 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity --subclient_type hub --override_ide_version 2.43.1 --read_host_bridge_token_from_stdin
+        """)
+        let fetcher = DefaultAntigravityUsageFetcher(processExecutor: psStub)
+        do {
+            _ = try await fetcher.fetchUsage()
+            XCTFail("Expected desktopLoopbackAuthUnavailable")
+        } catch AntigravityUsageError.desktopLoopbackAuthUnavailable {
+            // Expected on Antigravity Desktop 2.43.1+
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        let provider = AntigravityProvider(
+            processDiscoverer: StubAGProcessDiscoverer(running: true),
+            usageFetcher: fetcher,
+            cliUsageFetcher: StubAGCLIUsageFetcher(result: .failure(AntigravityCLIUsageError.cliNotFound)),
+            isCLIQuotaEnabled: { false }
+        )
+        let usage = try? await provider.fetchUsage()
+        XCTAssertNil(usage)
+        let cap = await provider.quotaCapability()
+        XCTAssertEqual(cap, .desktopLoopbackAuthUnavailable)
+        XCTAssertTrue(cap?.isExpectedLimitation ?? false)
+
+        let snap = ProviderSnapshot(
+            providerID: .antigravity,
+            displayName: "Antigravity",
+            availability: .available,
+            usage: nil,
+            usageErrorMessage: AntigravityUsageError.desktopLoopbackAuthUnavailable.errorDescription,
+            quotaCapability: cap
+        )
+        XCTAssertFalse(snap.hasDiscoveryWarning)
+        XCTAssertFalse(snap.hasWarning)
+    }
+
+    func testCacheExpiryAndQuotaResetBoundaryAndSourceLabels() async throws {
+        var currentTime = Date(timeIntervalSince1970: 1_800_000_000)
+        let counter = TestCounter()
+        let fixture = Data(realSanitizedFixture.utf8)
+        let fetcher = AntigravityCLIUsageFetcher(
+            cacheTTL: 300,
+            executableResolver: { URL(fileURLWithPath: "/usr/local/bin/agy") },
+            commandRunner: { _, _, _ in
+                await counter.increment()
+                return (0, fixture, Data())
+            },
+            now: { currentTime }
+        )
+
+        _ = try await fetcher.fetchUsage()
+        var calls = await counter.value
+        XCTAssertEqual(calls, 1)
+
+        // Within TTL: cached
+        currentTime = currentTime.addingTimeInterval(299)
+        _ = try await fetcher.fetchUsage()
+        calls = await counter.value
+        XCTAssertEqual(calls, 1)
+
+        // Past TTL: re-fetches
+        currentTime = currentTime.addingTimeInterval(2)
+        _ = try await fetcher.fetchUsage()
+        calls = await counter.value
+        XCTAssertEqual(calls, 2)
+
+        // Source labels match specification
+        XCTAssertEqual(QuotaSource.cli.displayName, "Antigravity CLI")
+        XCTAssertEqual(QuotaSource.desktop.displayName, "Antigravity Desktop")
+        XCTAssertEqual(ProviderQuotaCapability.stale(reason: "offline", source: .cli).displayName, "Cached observation (CLI)")
+
+        // Quota reset boundary emits replenishment once
+        let evaluator = QuotaThresholdEvaluator()
+        let r1 = Date(timeIntervalSince1970: 1_800_010_000)
+        let r2 = Date(timeIntervalSince1970: 1_800_028_000)
+        let depleted = ProviderUsageSnapshot(
+            providerID: .antigravity,
+            updatedAt: r1.addingTimeInterval(-300),
+            primaryBucket: UsageBucket(identifier: "gemini-5h", label: "Gemini 5h", usedFraction: 0.90, resetsAt: r1),
+            source: .cli
+        )
+        let replenished = ProviderUsageSnapshot(
+            providerID: .antigravity,
+            updatedAt: r1.addingTimeInterval(60),
+            primaryBucket: UsageBucket(identifier: "gemini-5h", label: "Gemini 5h", usedFraction: 0.01, resetsAt: r2),
+            source: .cli
+        )
+        _ = evaluator.evaluate(snapshot: depleted)
+        let resetEvents = evaluator.evaluate(snapshot: replenished)
+        XCTAssertTrue(resetEvents.contains(where: {
+            if case .quotaReplenished = $0 { return true }
+            return false
+        }))
+    }
+}
+
+private struct StubProcessExecutor: ProcessExecuting {
+    let output: String
+    func execute(executablePath: String, arguments: [String]) async throws -> String { output }
 }
 
 private actor TestCounter {

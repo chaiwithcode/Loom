@@ -83,7 +83,7 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
         // Expected quota limitations (e.g. desktop closed, CLI opt-in off, unsupported CLI)
         // must not trigger a misleading orange provider-health warning.
         if let quotaCapability, quotaCapability.isExpectedLimitation,
-           usageErrorMessage == nil || Self.isAntigravityNotRunningMessage(usageErrorMessage) {
+           usageErrorMessage == nil || Self.isAntigravityNotRunningMessage(usageErrorMessage) || usageErrorMessage == AntigravityUsageError.desktopLoopbackAuthUnavailable.errorDescription {
             return (usage?.isStale ?? false) || usage?.errorMessage != nil
         }
         if providerID == .antigravity && usage == nil && Self.isAntigravityNotRunningMessage(usageErrorMessage) {

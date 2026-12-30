@@ -425,6 +425,7 @@ public struct ProviderSectionView: View {
         let headline: String = {
             switch capability {
             case .cliUnsupported: return "CLI quota not supported by installed agy"
+            case .desktopLoopbackAuthUnavailable: return "Desktop quota auth not exposed"
             case .authenticationUnavailable: return "Antigravity CLI authentication unavailable"
             case .accountQuotaUnavailable: return "Quota visibility unavailable for this account"
             case .timeout: return "Antigravity CLI quota request timed out"
@@ -433,6 +434,12 @@ public struct ProviderSectionView: View {
             }
         }()
         let detail: String = {
+            if capability == .desktopLoopbackAuthUnavailable {
+                if settings?.allowAntigravityCLIQuota == true {
+                    return "Antigravity Desktop 2.43+ reads its loopback token privately via stdin. Loom tried agy usage --json first and does not steal desktop credentials."
+                }
+                return "Antigravity Desktop 2.43+ no longer exposes a loopback quota token in process args. Enable optional Antigravity CLI quota (agy usage --json, contacts Google servers) in Settings → Providers."
+            }
             if settings?.allowAntigravityCLIQuota == true {
                 return "Antigravity quota is read via agy usage --json or the desktop app loopback server."
             }
@@ -606,13 +613,14 @@ public struct ProviderSectionView: View {
         if showsUsage {
             HStack(spacing: 4) {
                 if let source = snapshot.usage?.source {
-                    Text(source.displayName)
+                    let isStale = snapshot.usage?.isStale == true
+                    Text(isStale ? "Cached observation" : source.compactLabel)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
                         .background(Color.primary.opacity(0.06), in: Capsule())
-                        .help("Quota source: \(source.displayName)")
+                        .help(isStale ? "Cached observation from \(source.displayName)" : "Quota source: \(source.displayName)")
                 }
                 if let plan = snapshot.usage?.planType, !plan.isEmpty {
                     Text(plan)
