@@ -10,7 +10,7 @@
 
 Loom watches local coding agents on your Mac and shows which sessions need your attention. Check which sessions are working, waiting, idle, or failed, and open diagnostics when discovery needs a closer look. Loom observes local processes and provider data; it does not control agents or edit your projects.
 
-**Loom 2.3.0** supports Apple Silicon (`arm64`) and macOS 14 or later, bringing trustworthy libproc-based agent discovery, unified workspace correlation, safer T3 Code / Antigravity / Codex / Claude isolation, accessible diagnostics in All mode, and resilient CI/CD and release pipelines. See the [2.3.0 release notes](docs/RELEASE_NOTES_v2.3.0.md) (and [2.2.1](docs/RELEASE_NOTES_v2.2.1.md), [2.2.0](docs/RELEASE_NOTES_v2.2.0.md), [2.0](docs/RELEASE_NOTES_v2.0.0.md)) for details.
+**Loom 2.4.0** supports Apple Silicon (`arm64`) and macOS 14 or later, delivering clearer attention-needed visibility, fixed widget deep-link routing, deduplicated quota alerts, cross-surface staleness and provider-order consistency, stronger privacy-mode search redaction, and broad VoiceOver/keyboard accessibility polish. See the [2.4.0 release notes](docs/RELEASE_NOTES_v2.4.0.md) (and [2.3.0](docs/RELEASE_NOTES_v2.3.0.md), [2.2.1](docs/RELEASE_NOTES_v2.2.1.md), [2.2.0](docs/RELEASE_NOTES_v2.2.0.md), [2.0](docs/RELEASE_NOTES_v2.0.0.md)) for details.
 
 ## Installation
 
