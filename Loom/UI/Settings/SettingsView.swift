@@ -232,6 +232,40 @@ private struct GeneralSettingsTab: View {
                         .accessibilityIdentifier("picker-menu-bar-status-mode")
                         .accessibilityLabel("Menu bar status display")
                     }
+
+                    Toggle(isOn: $settings.highlightMenuBarIconOnAttention) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Highlight icon when attention is needed")
+                                .font(.body)
+                            Text("Tint the menu bar icon amber for waiting sessions and red for failures.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("toggle-highlight-attention")
+
+                    Toggle(isOn: $settings.showMenuBarAttentionCount) {
+                        Text("Show attention count")
+                            .font(.body)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("toggle-show-attention-count")
+
+                    Toggle(isOn: $settings.animateMenuBarAttention) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Animate new attention events")
+                                .font(.body)
+                            Text("Play a brief subtle pulse once when a session newly needs attention.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("toggle-animate-attention")
                 }
 
                 if settings.isEligibleForGitHubStarPrompt(hasAvailableProviders: hasAvailableProviders) {
@@ -348,6 +382,24 @@ private struct ProvidersSettingsTab: View {
                         }
                     }
                 }
+            }
+
+            SettingsSection(
+                "CLI Quota (Opt-In)",
+                subtitle: "Optional remote quota checks using your existing CLI login. Disabled by default to preserve local-first operation."
+            ) {
+                Toggle(isOn: $settings.allowAntigravityCLIQuota) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "Allow Antigravity CLI quota (agy usage)")
+                            .font(.body)
+                        Text(verbatim: "Runs agy usage --json at most every 5 minutes when the desktop app is closed; contacts Google servers.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("toggle-antigravity-cli-quota")
             }
         }
     }

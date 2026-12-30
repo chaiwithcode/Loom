@@ -54,7 +54,7 @@ public struct DiagnosticsDisclosureView: View {
                 Text("Discovery Diagnostics")
                     .font(.system(size: 12, weight: .medium))
 
-                if snapshot.hasWarning || snapshot.errorMessage != nil || snapshot.usageErrorMessage != nil {
+                if snapshot.hasWarning {
                     Circle()
                         .fill(Color.orange)
                         .frame(width: 6, height: 6)
@@ -127,6 +127,11 @@ public struct DiagnosticsDisclosureView: View {
 
             if let usage = snapshot.usage {
                 metricRow("Quota observation", value: formatTimestamp(usage.updatedAt))
+                if let source = usage.source {
+                    metricRow("Quota source", value: source.displayName)
+                }
+            } else if let capability = snapshot.quotaCapability {
+                metricRow("Quota capability", value: capability.displayName)
             } else {
                 metricRow("Quota observation", value: snapshot.usageErrorMessage != nil ? "Failed" : "Unavailable")
             }
