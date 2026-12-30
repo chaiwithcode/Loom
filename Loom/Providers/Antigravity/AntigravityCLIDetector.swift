@@ -146,53 +146,96 @@ public final class AntigravityCLIDetector: Sendable {
                 || lowerName == "antigravity"
                 || lowerPath.hasSuffix("/agy")
                 || lowerPath.contains("antigravity-cli")
-        }
+        }.sorted { $0.pid < $1.pid }
 
         let configuredModel = readConfiguredModel()
         let recentTranscripts = findRecentBrainTranscripts(maxConversations: 8)
+        let summaryResult: ConversationSummaryQueryResult = liveAgyProcs.isEmpty
+            ? ConversationSummaryQueryResult(entries: [:], hasLifecycleColumns: false)
+            : readConversationSummaries(
+                for: recentTranscripts.map(\.uuid),
+                includeTitle: false
+            )
+        let dbSummaries = summaryResult.entries
+        let hasLifecycleColumns = summaryResult.hasLifecycleColumns
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+
+        // 2. Positive correlation only: explicit CWD cache or unambiguous active DB identity.
+        // Never pair unordered PIDs to recent transcripts by index or mtime alone, and never
+        // let stale/killed DB history compete with active rows or populate learned mappings.
+        var transcriptCWDs: [String: String] = [:]
+        var activeDBTranscriptsByCWD: [String: [(uuid: String, url: URL, mtime: Date)]] = [:]
+        var fallbackTranscriptsByCWD: [String: [(uuid: String, url: URL, mtime: Date)]] = [:]
+
+        for entry in recentTranscripts {
+            let cachedCWD = cwdCache.withLock { $0[entry.uuid] }
+            let dbEntry = dbSummaries[entry.uuid]
+
+            // If DB has lifecycle columns and marks this row inactive/killed, exclude it from matching.
+            if let dbEntry, hasLifecycleColumns, !dbEntry.isActive {
+                continue
+            }
+
+            let knownCWD = cachedCWD ?? dbEntry?.cwd
+            guard let normalized = Self.normalizePath(knownCWD) else { continue }
+            transcriptCWDs[entry.uuid] = normalized
+            guard normalized != "/", normalized != homePath else { continue }
+
+            if let dbEntry, hasLifecycleColumns, dbEntry.isActive {
+                activeDBTranscriptsByCWD[normalized, default: []].append(entry)
+            } else {
+                fallbackTranscriptsByCWD[normalized, default: []].append(entry)
+            }
+        }
+
+        var procsByCWD: [String: [MonitoredProcess]] = [:]
+        for proc in liveAgyProcs {
+            guard let normalized = Self.normalizePath(proc.cwd),
+                  normalized != "/",
+                  normalized != homePath else {
+                continue
+            }
+            procsByCWD[normalized, default: []].append(proc)
+        }
 
         var results: [AgentSessionStatus] = []
         var matchedUUIDs = Set<String>()
 
-        // 2. Pair running `agy` processes with the most recently modified transcript
-        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
-        let recentThreshold = Date().addingTimeInterval(-300) // 5 minutes
-
-        for (index, proc) in liveAgyProcs.enumerated() {
+        for proc in liveAgyProcs {
             let parentT3 = ProcessTreeScanner.findAncestor(of: proc.pid, in: processTable, matching: t3RootPIDs)
             let surface: AgentSurface = parentT3 != nil ? .t3Orchestrated : .cli
+            let normalizedCwd = Self.normalizePath(proc.cwd)
 
-            let transcriptEntry = index < recentTranscripts.count ? recentTranscripts[index] : nil
-            let normalizedCwd = proc.cwd.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+            // Prefer unambiguous active DB evidence; fall back only to unique explicit CWD cache/legacy DB match.
+            let transcriptEntry: (uuid: String, url: URL, mtime: Date)? = {
+                guard let cwd = normalizedCwd,
+                      cwd != "/",
+                      cwd != homePath,
+                      procsByCWD[cwd]?.count == 1 else {
+                    return nil
+                }
+                if let activeCandidates = activeDBTranscriptsByCWD[cwd], !activeCandidates.isEmpty {
+                    return activeCandidates.count == 1 ? activeCandidates[0] : nil
+                }
+                if let fallbackCandidates = fallbackTranscriptsByCWD[cwd], fallbackCandidates.count == 1 {
+                    return fallbackCandidates[0]
+                }
+                return nil
+            }()
 
-            // Filter out background agy helper processes whose cwd == "/" or cwd == homePath if they have no matching transcript
+            // Filter out background agy helper processes without a valid workspace or explicit match.
             if transcriptEntry == nil && (normalizedCwd == nil || normalizedCwd == "/" || normalizedCwd == homePath) {
                 continue
             }
 
-            // Even if transcriptEntry exists, if cwd == homePath or "/", require the transcript to have been modified recently
-            if let entry = transcriptEntry {
-                if normalizedCwd == "/" {
-                    continue
-                }
-                if normalizedCwd == homePath && entry.mtime < recentThreshold {
-                    continue
-                }
-            }
-
             let uuid = transcriptEntry?.uuid ?? "agy-pid-\(proc.pid)"
-
             if let entry = transcriptEntry {
                 matchedUUIDs.insert(entry.uuid)
-                if let liveCWD = proc.cwd {
-                    cwdCache.withLock { $0[entry.uuid] = liveCWD }
-                }
             }
 
-            let resolvedCWD = proc.cwd ?? cwdCache.withLock { $0[uuid] }
+            let resolvedCWD = proc.cwd ?? transcriptCWDs[uuid]
             let projectName: String = {
                 guard let path = resolvedCWD else { return "agy" }
-                let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
                 if URL(fileURLWithPath: path).standardizedFileURL.path == homePath {
                     return "Home (~)"
                 }
@@ -200,21 +243,25 @@ public final class AntigravityCLIDetector: Sendable {
                 return (rawName.isEmpty || rawName == "/") ? "agy" : rawName
             }()
 
-            var state: AgentRunState = .idle
+            var state: AgentRunState = processTable.values.contains { $0.ppid == proc.pid } ? .working : .idle
             var lastUpdated = Date()
             var detectedModel = configuredModel
 
             if let entry = transcriptEntry, let snapshot = reader.readSnapshot(at: entry.url) {
                 lastUpdated = snapshot.modifiedAt
-                let parsedStep = parseTailStep(from: snapshot)
-                if let stepModel = parsedStep?.model {
-                    detectedModel = stepModel
+                let parsed = JSONLProviderParsers.parseAntigravity(snapshot: snapshot)
+                if let parsedModel = parsed.model, !parsedModel.isEmpty {
+                    detectedModel = parsedModel
                 }
+                let dbEntry = hasLifecycleColumns ? dbSummaries[entry.uuid] : nil
                 state = inferState(
                     proc: proc,
                     processTable: processTable,
                     snapshot: snapshot,
-                    lastStepType: parsedStep?.type
+                    lastStepType: parsed.lastStepType,
+                    lastToolNames: parsed.lastToolNames,
+                    dbIsWaiting: dbEntry?.isWaiting,
+                    dbIsRunning: dbEntry?.isRunning
                 )
             }
 
@@ -236,13 +283,12 @@ public final class AntigravityCLIDetector: Sendable {
             )
         }
 
-        // 3. Surface recent inactive CLI brain sessions from today if cached CWD exists
+        // 3. Surface recent inactive CLI brain sessions from today (never learning mappings from stale DB rows)
         for entry in recentTranscripts where !matchedUUIDs.contains(entry.uuid) {
             guard Calendar.current.isDateInToday(entry.mtime) else { continue }
-            let cachedCWD = cwdCache.withLock { $0[entry.uuid] }
+            let knownCWD = transcriptCWDs[entry.uuid]
             let projectName: String = {
-                guard let path = cachedCWD else { return "agy-session" }
-                let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+                guard let path = knownCWD else { return "agy-session" }
                 if URL(fileURLWithPath: path).standardizedFileURL.path == homePath {
                     return "Home (~)"
                 }
@@ -258,7 +304,7 @@ public final class AntigravityCLIDetector: Sendable {
                     pid: nil,
                     parentT3PID: nil,
                     projectName: projectName,
-                    workspacePath: cachedCWD,
+                    workspacePath: knownCWD,
                     gitBranch: nil,
                     modelName: configuredModel,
                     state: .inactive,
@@ -311,8 +357,18 @@ public final class AntigravityCLIDetector: Sendable {
             transcripts.append((uuid, transcriptURL, mtime))
         }
 
-        transcripts.sort { $0.mtime > $1.mtime }
+        transcripts.sort {
+            if $0.mtime != $1.mtime {
+                return $0.mtime > $1.mtime
+            }
+            return $0.uuid < $1.uuid
+        }
         return Array(transcripts.prefix(maxConversations))
+    }
+
+    private static func normalizePath(_ path: String?) -> String? {
+        guard let path, !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
     public func parseTailStep(from snapshot: JSONLSnapshot) -> AntigravityStepLine? {
@@ -329,11 +385,28 @@ public final class AntigravityCLIDetector: Sendable {
         proc: MonitoredProcess,
         processTable: [pid_t: MonitoredProcess],
         snapshot: JSONLSnapshot,
-        lastStepType: String?
+        lastStepType: String?,
+        lastToolNames: [String] = [],
+        dbIsWaiting: Bool? = nil,
+        dbIsRunning: Bool? = nil
     ) -> AgentRunState {
+        // Explicit DB waiting takes priority over generic child processes (e.g. language server).
+        if dbIsWaiting == true {
+            return .awaitingApproval
+        }
+
+        // Explicit DB running takes priority over idle or stale transcript steps.
+        if dbIsRunning == true {
+            return .working
+        }
+
         let hasActiveChild = processTable.values.contains { $0.ppid == proc.pid }
         if hasActiveChild {
             return .working
+        }
+
+        if lastStepType == "PLANNER_RESPONSE" && lastToolNames.contains("ask_question") {
+            return .awaitingApproval
         }
 
         let age = Date().timeIntervalSince(snapshot.modifiedAt)
@@ -341,12 +414,7 @@ public final class AntigravityCLIDetector: Sendable {
             return .working
         }
 
-        switch lastStepType {
-        case "USER_INPUT", "RUN_COMMAND", "VIEW_FILE", "GREP_SEARCH", "LIST_DIRECTORY", "CODE_ACTION":
-            return age < 15.0 ? .working : .awaitingApproval
-        default:
-            return .idle
-        }
+        return .idle
     }
 
     // MARK: - Compatibility Methods (for Existing Tests)
@@ -431,7 +499,7 @@ public final class AntigravityCLIDetector: Sendable {
         let transcriptURLs = findRecentTranscriptURLs()
 
         // Read conversation_summaries.db if present to seed CWD and titles
-        let dbSummaries = readConversationSummaries()
+        let dbSummaries = readConversationSummaries(for: nil, includeTitle: true).entries
 
         var sessions: [AntigravityCLISessionRecord] = []
         var claimedPIDs = Set<pid_t>()
@@ -563,49 +631,152 @@ public final class AntigravityCLIDetector: Sendable {
     private struct ConversationSummaryEntry {
         let title: String
         let cwd: String?
+        let status: String
+        let notFullyIdle: Bool
+        let hasWaitingSteps: Bool
+        let killed: Bool
+
+        var isWaiting: Bool {
+            !killed && (
+                hasWaitingSteps ||
+                status == "CASCADE_RUN_STATUS_WAITING" ||
+                status == "CASCADE_RUN_STATUS_USER_INPUT_REQUIRED" ||
+                (status == "CASCADE_RUN_STATUS_IDLE" && notFullyIdle)
+            )
+        }
+
+        var isRunning: Bool {
+            !killed && status == "CASCADE_RUN_STATUS_RUNNING"
+        }
+
+        var isActive: Bool {
+            isWaiting || isRunning || (!killed && notFullyIdle)
+        }
     }
 
-    private func readConversationSummaries() -> [String: ConversationSummaryEntry] {
+    private struct ConversationSummaryQueryResult {
+        let entries: [String: ConversationSummaryEntry]
+        let hasLifecycleColumns: Bool
+    }
+
+    private func readConversationSummaries(
+        for candidateIDs: [String]?,
+        includeTitle: Bool
+    ) -> ConversationSummaryQueryResult {
         let dbURL = baseDirectory.appendingPathComponent("conversation_summaries.db")
-        guard FileManager.default.fileExists(atPath: dbURL.path) else { return [:] }
+        guard FileManager.default.fileExists(atPath: dbURL.path) else {
+            return ConversationSummaryQueryResult(entries: [:], hasLifecycleColumns: false)
+        }
+        if let candidateIDs, candidateIDs.isEmpty {
+            return ConversationSummaryQueryResult(entries: [:], hasLifecycleColumns: false)
+        }
+
+        // Open direct read-only without immutable=1 so live WAL updates are visible.
+        // Never copy the provider database to temp; degrade gracefully if direct read fails.
+        return Self.querySummaries(
+            url: dbURL,
+            candidateIDs: candidateIDs,
+            includeTitle: includeTitle
+        ) ?? ConversationSummaryQueryResult(entries: [:], hasLifecycleColumns: false)
+    }
+
+    private static func querySummaries(
+        url: URL,
+        candidateIDs: [String]?,
+        includeTitle: Bool
+    ) -> ConversationSummaryQueryResult? {
+        let uri = url.standardizedFileURL.absoluteString
 
         var db: OpaquePointer?
-        let uri = "file://\(dbURL.standardizedFileURL.path)?mode=ro&immutable=1"
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
-
         guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK, let validDB = db else {
-            if let db = db { sqlite3_close(db) }
-            return [:]
+            if let db { sqlite3_close(db) }
+            return nil
         }
         defer { sqlite3_close(validDB) }
 
-        let query = "SELECT conversation_id, title, workspace_uris FROM conversation_summaries"
+        sqlite3_busy_timeout(validDB, 250)
+
+        var columns = Set<String>()
+        var pragmaStmt: OpaquePointer?
+        if sqlite3_prepare_v2(validDB, "PRAGMA table_info(conversation_summaries);", -1, &pragmaStmt, nil) == SQLITE_OK,
+           let validPragma = pragmaStmt {
+            defer { sqlite3_finalize(validPragma) }
+            while sqlite3_step(validPragma) == SQLITE_ROW {
+                if let nameCol = sqlite3_column_text(validPragma, 1) {
+                    columns.insert(String(cString: nameCol))
+                }
+            }
+        } else {
+            return nil
+        }
+
+        guard columns.contains("conversation_id"), columns.contains("workspace_uris") else {
+            return ConversationSummaryQueryResult(entries: [:], hasLifecycleColumns: false)
+        }
+
+        let titleExpr = (includeTitle && columns.contains("title")) ? "title" : "''"
+        let statusExpr = columns.contains("status") ? "status" : "''"
+        let notFullyIdleExpr = columns.contains("not_fully_idle") ? "not_fully_idle" : "0"
+        let hasWaitingExpr = columns.contains("has_waiting_steps") ? "has_waiting_steps" : "0"
+        let killedExpr = columns.contains("killed") ? "killed" : "0"
+        let hasLifecycleColumns = columns.contains("status")
+            || columns.contains("not_fully_idle")
+            || columns.contains("has_waiting_steps")
+
+        let boundedIDs = candidateIDs.map { Array($0.prefix(64)) }
+        let whereClause: String
+        if let ids = boundedIDs, !ids.isEmpty {
+            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ", ")
+            whereClause = " WHERE conversation_id IN (\(placeholders))"
+        } else {
+            whereClause = ""
+        }
+
+        let query = "SELECT conversation_id, \(titleExpr), workspace_uris, \(statusExpr), \(notFullyIdleExpr), \(hasWaitingExpr), \(killedExpr) FROM conversation_summaries\(whereClause)"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(validDB, query, -1, &stmt, nil) == SQLITE_OK, let validStmt = stmt else {
-            return [:]
+            return nil
         }
         defer { sqlite3_finalize(validStmt) }
 
+        if let ids = boundedIDs {
+            let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            for (index, id) in ids.enumerated() {
+                sqlite3_bind_text(validStmt, Int32(index + 1), id, -1, sqliteTransient)
+            }
+        }
+
         var results: [String: ConversationSummaryEntry] = [:]
 
-        while sqlite3_step(validStmt) == SQLITE_ROW {
+        var stepStatus: Int32 = SQLITE_ROW
+        while true {
+            stepStatus = sqlite3_step(validStmt)
+            guard stepStatus == SQLITE_ROW else { break }
             guard let idCol = sqlite3_column_text(validStmt, 0) else { continue }
             let id = String(cString: idCol)
             let title = sqlite3_column_text(validStmt, 1).map { String(cString: $0) } ?? ""
             let urisJSON = sqlite3_column_text(validStmt, 2).map { String(cString: $0) } ?? ""
+            let status = sqlite3_column_text(validStmt, 3).map { String(cString: $0) } ?? ""
+            let notFullyIdle = sqlite3_column_int64(validStmt, 4) != 0
+            let hasWaitingSteps = sqlite3_column_int64(validStmt, 5) != 0
+            let killed = sqlite3_column_int64(validStmt, 6) != 0
 
-            var parsedCWD: String? = nil
-            if let data = urisJSON.data(using: .utf8),
-               let arr = try? JSONSerialization.jsonObject(with: data) as? [String],
-               let firstURI = arr.first,
-               let url = URL(string: firstURI),
-               url.scheme == "file" {
-                parsedCWD = url.path
-            }
-
-            results[id] = ConversationSummaryEntry(title: title, cwd: parsedCWD)
+            let parsedCWD = AntigravityParser.parseWorkspaceURLs(from: urisJSON).first?.path
+            results[id] = ConversationSummaryEntry(
+                title: title,
+                cwd: parsedCWD,
+                status: status,
+                notFullyIdle: notFullyIdle,
+                hasWaitingSteps: hasWaitingSteps,
+                killed: killed
+            )
         }
 
-        return results
+        guard stepStatus == SQLITE_DONE else {
+            return nil
+        }
+
+        return ConversationSummaryQueryResult(entries: results, hasLifecycleColumns: hasLifecycleColumns)
     }
 }

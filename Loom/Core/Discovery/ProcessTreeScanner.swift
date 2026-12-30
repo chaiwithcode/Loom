@@ -15,19 +15,22 @@ public struct MonitoredProcess: Sendable, Equatable {
     public let name: String
     public let executablePath: String
     public let cwd: String?
+    public let startedAt: Date?
 
     public init(
         pid: pid_t,
         ppid: pid_t,
         name: String,
         executablePath: String,
-        cwd: String?
+        cwd: String?,
+        startedAt: Date? = nil
     ) {
         self.pid = pid
         self.ppid = ppid
         self.name = name
         self.executablePath = executablePath
         self.cwd = cwd
+        self.startedAt = startedAt
     }
 }
 
@@ -75,13 +78,17 @@ public final class ProcessTreeScanner: Sendable {
             // 3. Only resolve CWD for candidate processes to save syscalls
             let isCandidate = Self.isCandidateProcess(name: name, execPath: execPath)
             let cwd = isCandidate ? Self.resolveCWD(for: pid) : nil
+            let startedAt: Date? = bsdInfo.pbi_start_tvsec > 0
+                ? Date(timeIntervalSince1970: TimeInterval(bsdInfo.pbi_start_tvsec) + TimeInterval(bsdInfo.pbi_start_tvusec) / 1_000_000.0)
+                : nil
 
             table[pid] = MonitoredProcess(
                 pid: pid,
                 ppid: ppid,
                 name: name,
                 executablePath: execPath,
-                cwd: cwd
+                cwd: cwd,
+                startedAt: startedAt
             )
         }
         return table

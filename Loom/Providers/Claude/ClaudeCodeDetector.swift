@@ -132,29 +132,46 @@ public final class ClaudeCodeDetector: Sendable {
         var matchedURLs = Set<URL>()
         var results: [AgentSessionStatus] = []
 
-        // 3. Bind live `claude` processes to their active transcript
+        // 3. Bind live `claude` processes to their active transcript ONLY when unambiguous
         let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
         let recentThreshold = Date().addingTimeInterval(-300) // 5 minutes
+
+        var liveProcCountByCWD: [String: Int] = [:]
+        for proc in liveClaudeProcs {
+            if let norm = proc.cwd.map(Self.normalizePath) {
+                liveProcCountByCWD[norm, default: 0] += 1
+            }
+        }
+        var transcriptCountByCWD: [String: Int] = [:]
+        for item in parsedFiles {
+            if let norm = item.parsed.cwd.map(Self.normalizePath) {
+                transcriptCountByCWD[norm, default: 0] += 1
+            }
+        }
 
         for proc in liveClaudeProcs {
             let parentT3 = ProcessTreeScanner.findAncestor(of: proc.pid, in: processTable, matching: t3RootPIDs)
             let surface: AgentSurface = parentT3 != nil ? .t3Orchestrated : .cli
 
-            let normalizedCwd = proc.cwd.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+            let normalizedCwd = proc.cwd.map(Self.normalizePath)
 
-            let matchingFile = parsedFiles.first { candidate in
-                guard !matchedURLs.contains(candidate.url) else { return false }
-                guard let procCWD = proc.cwd, let fileCWD = candidate.parsed.cwd else { return false }
-                guard Self.normalizePath(procCWD) == Self.normalizePath(fileCWD) else { return false }
-
-                if normalizedCwd == "/" {
-                    return false
+            let matchingFile: (url: URL, snapshot: JSONLSnapshot, parsed: JSONLProviderParsers.ClaudeParsedTranscript)? = {
+                guard let norm = normalizedCwd, norm != "/" else { return nil }
+                // Never assign model/usage/sessionID by shared path alone when multiple
+                // live processes or multiple candidate transcripts share the same CWD.
+                guard liveProcCountByCWD[norm] == 1, transcriptCountByCWD[norm] == 1 else {
+                    return nil
                 }
-                if normalizedCwd == homePath {
-                    return candidate.snapshot.modifiedAt >= recentThreshold && candidate.parsed.cwd == homePath
+                return parsedFiles.first { candidate in
+                    guard !matchedURLs.contains(candidate.url) else { return false }
+                    guard let fileCWD = candidate.parsed.cwd else { return false }
+                    guard Self.normalizePath(fileCWD) == norm else { return false }
+                    if norm == homePath {
+                        return candidate.snapshot.modifiedAt >= recentThreshold
+                    }
+                    return true
                 }
-                return true
-            }
+            }()
 
             // Filter out background claude helper processes whose cwd == "/" or cwd == homePath if they have no matching transcript
             if matchingFile == nil && (normalizedCwd == nil || normalizedCwd == "/" || normalizedCwd == homePath) {
@@ -198,7 +215,8 @@ public final class ClaudeCodeDetector: Sendable {
                     modelName: matchingFile?.parsed.model,
                     state: state,
                     tokenUsage: matchingFile?.parsed.deduplicatedUsage,
-                    lastUpdated: matchingFile?.snapshot.modifiedAt ?? Date()
+                    lastUpdated: matchingFile?.snapshot.modifiedAt ?? Date(),
+                    startedAt: proc.startedAt
                 )
             )
         }

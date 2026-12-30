@@ -246,3 +246,83 @@ public struct NotificationPolicy: Sendable {
         }
     }
 }
+
+// MARK: - Notification Deep Link Routing
+
+public struct NotificationSessionMatch: Equatable, Sendable {
+    public let providerID: ProviderID
+    public let providerDisplayName: String
+    public let session: AgentSession
+    public let waitingSince: Date?
+
+    public init(
+        providerID: ProviderID,
+        providerDisplayName: String,
+        session: AgentSession,
+        waitingSince: Date? = nil
+    ) {
+        self.providerID = providerID
+        self.providerDisplayName = providerDisplayName
+        self.session = session
+        self.waitingSince = waitingSince
+    }
+}
+
+public enum NotificationDeepLinkRoute: Equatable, Sendable {
+    case sessionFound(NotificationSessionMatch)
+    case sessionMissing(providerID: ProviderID?, providerDisplayName: String?)
+    case usage(providerID: ProviderID?)
+    case settings
+    case ignore
+}
+
+public enum NotificationDeepLinkResolver {
+    /// Resolves a notification click target strictly by provider + logical session ID.
+    /// Never matches across providers, never guesses a session, and keeps usage and settings separate.
+    public static func resolve(
+        targetTab: String,
+        providerID: ProviderID?,
+        sessionID: String?,
+        snapshots: [ProviderSnapshot]
+    ) -> NotificationDeepLinkRoute {
+        switch targetTab {
+        case "sessions":
+            guard let providerID,
+                  let trimmedSessionID = sessionID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmedSessionID.isEmpty else {
+                return .sessionMissing(
+                    providerID: providerID,
+                    providerDisplayName: providerID.map { id in
+                        snapshots.first(where: { $0.providerID == id })?.displayName ?? id.displayName
+                    }
+                )
+            }
+
+            if let snapshot = snapshots.first(where: { $0.providerID == providerID }),
+               let session = snapshot.sessions.first(where: {
+                   $0.id == trimmedSessionID || $0.providerSessionID == trimmedSessionID
+               }) {
+                return .sessionFound(
+                    NotificationSessionMatch(
+                        providerID: snapshot.providerID,
+                        providerDisplayName: snapshot.displayName,
+                        session: session,
+                        waitingSince: session.state == .waiting ? snapshot.waitingSince(for: session.id) : nil
+                    )
+                )
+            }
+
+            let displayName = snapshots.first(where: { $0.providerID == providerID })?.displayName ?? providerID.displayName
+            return .sessionMissing(providerID: providerID, providerDisplayName: displayName)
+
+        case "usage":
+            return .usage(providerID: providerID)
+
+        case "settings":
+            return .settings
+
+        default:
+            return .ignore
+        }
+    }
+}

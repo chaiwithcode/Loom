@@ -24,6 +24,7 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
     public var isRefreshing: Bool
     public var diagnostics: ProviderDiscoveryDiagnostics?
     public var isEnabled: Bool
+    public var waitingObservedSince: [String: Date]
 
     public init(
         providerID: ProviderID,
@@ -35,7 +36,8 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
         errorMessage: String? = nil,
         isRefreshing: Bool = false,
         diagnostics: ProviderDiscoveryDiagnostics? = nil,
-        isEnabled: Bool = true
+        isEnabled: Bool = true,
+        waitingObservedSince: [String: Date] = [:]
     ) {
         self.providerID = providerID
         self.displayName = displayName
@@ -47,6 +49,23 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
         self.isRefreshing = isRefreshing
         self.diagnostics = diagnostics
         self.isEnabled = isEnabled
+        self.waitingObservedSince = waitingObservedSince
+    }
+
+    public func waitingSince(for sessionID: String) -> Date? {
+        waitingObservedSince[sessionID]
+    }
+
+    public static func updatedWaitingObservedSince(
+        previous: [String: Date],
+        sessions: [AgentSession],
+        now: Date
+    ) -> [String: Date] {
+        var next: [String: Date] = [:]
+        for session in sessions where session.state == .waiting {
+            next[session.id] = previous[session.id] ?? now
+        }
+        return next
     }
 
     public var hasWarning: Bool {
@@ -283,6 +302,7 @@ public final class SessionStore {
     private let registeredProviders: [any AgentProvider]
     private let transitionDetector: SessionTransitionDetector
     private let quotaEvaluator: QuotaThresholdEvaluator
+    private let nowProvider: @Sendable () -> Date
 
     private var activeRefreshTask: Task<Void, Never>?
     private var activeLivenessTask: Task<Void, Never>?
@@ -306,12 +326,14 @@ public final class SessionStore {
         fixture: DemoFixture = .standard,
         enabledProviderIDs: Set<ProviderID>? = nil,
         transitionDetector: SessionTransitionDetector = SessionTransitionDetector(),
-        quotaEvaluator: QuotaThresholdEvaluator = QuotaThresholdEvaluator()
+        quotaEvaluator: QuotaThresholdEvaluator = QuotaThresholdEvaluator(),
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.fixture = fixture
         self.registeredProviders = providers
         self.transitionDetector = transitionDetector
         self.quotaEvaluator = quotaEvaluator
+        self.nowProvider = now
         let initialEnabled = enabledProviderIDs ?? Set(providers.map(\.id))
         self.enabledProviderIDs = initialEnabled
         self.providerSnapshots = providers.map { provider in
@@ -433,6 +455,7 @@ public final class SessionStore {
                 providerSnapshots[index].errorMessage = nil
                 providerSnapshots[index].availability = .unavailable(reason: "Monitoring disabled")
                 providerSnapshots[index].diagnostics = nil
+                providerSnapshots[index].waitingObservedSince = [:]
             } else if isNowEnabled && !wasEnabled {
                 // Newly re-enabled: increment generation, mark unknown, queue refresh
                 providerGenerations[id, default: 0] += 1
@@ -878,22 +901,57 @@ public final class SessionStore {
         var snapshot = providerSnapshots[index]
         snapshot.availability = result.availability
         if !result.isCancelled { snapshot.errorMessage = result.sessionError }
-        snapshot.diagnostics = result.diagnostics ?? result.sessions.first?.diagnostics
+        snapshot.diagnostics = (result.isCancelled || result.sessionError != nil)
+            ? (result.diagnostics ?? snapshot.diagnostics)
+            : (result.diagnostics ?? result.sessions.first?.diagnostics)
         snapshot.isRefreshing = false
 
         if result.isCancelled {
-            // An interrupted observation is not lifecycle evidence. Preserve previous sessions.
-        } else if result.sessionError != nil || !result.availability.isAvailable {
+            // An interrupted observation is not lifecycle evidence.
+            // Preserve previous sessions intact, but clear waiting duration across missing evidence.
+            snapshot.waitingObservedSince = [:]
+        } else if result.sessionError != nil {
+            // Discovery read errors make current state uncertain; transition active/idle sessions to .unknown
+            // without rewriting lastActivityAt, identity, PID, or process evidence, and clear waiting duration.
+            snapshot.waitingObservedSince = [:]
             if result.sessions.isEmpty && !snapshot.sessions.isEmpty {
                 snapshot.sessions = snapshot.sessions.map { s in
-                    if s.state == .working || s.state == .starting || s.state == .waiting {
-                        let reason = result.sessionError != nil ? "Provider error: \(result.sessionError!)" : "Provider unavailable"
+                    if s.state == .working || s.state == .starting || s.state == .waiting || s.state == .idle {
                         return AgentSession(
                             id: s.id,
                             provider: s.provider,
                             projectName: s.projectName,
                             projectPath: s.projectPath,
-                            state: result.sessionError != nil ? .failed : .idle,
+                            state: .unknown,
+                            startedAt: s.startedAt,
+                            lastActivityAt: s.lastActivityAt,
+                            branch: s.branch,
+                            summary: s.summary,
+                            pid: s.pid,
+                            providerSessionID: s.providerSessionID,
+                            associatedProcesses: s.associatedProcesses,
+                            hostApp: s.hostApp,
+                            diagnostics: s.diagnostics,
+                            discoveryEvidence: s.discoveryEvidence
+                        )
+                    }
+                    return s
+                }
+            } else {
+                snapshot.sessions = result.sessions
+            }
+        } else if !result.availability.isAvailable {
+            snapshot.waitingObservedSince = [:]
+            if result.sessions.isEmpty && !snapshot.sessions.isEmpty {
+                snapshot.sessions = snapshot.sessions.map { s in
+                    if s.state == .working || s.state == .starting || s.state == .waiting {
+                        let reason = "Provider unavailable"
+                        return AgentSession(
+                            id: s.id,
+                            provider: s.provider,
+                            projectName: s.projectName,
+                            projectPath: s.projectPath,
+                            state: .idle,
                             startedAt: s.startedAt,
                             lastActivityAt: Date(),
                             branch: s.branch,
@@ -913,6 +971,15 @@ public final class SessionStore {
             }
         } else {
             snapshot.sessions = result.sessions
+            if snapshot.diagnostics?.metadataStatus == .unavailable {
+                snapshot.waitingObservedSince = [:]
+            } else {
+                snapshot.waitingObservedSince = ProviderSnapshot.updatedWaitingObservedSince(
+                    previous: snapshot.waitingObservedSince,
+                    sessions: result.sessions,
+                    now: nowProvider()
+                )
+            }
         }
 
         providerSnapshots[index] = snapshot

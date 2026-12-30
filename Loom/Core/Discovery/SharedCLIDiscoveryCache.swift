@@ -160,7 +160,7 @@ public actor SharedCLIDiscoveryCache {
                     executable: providerID.rawValue,
                     commandLine: providerID.rawValue,
                     workingDirectory: projectURL,
-                    startedAt: status.lastUpdated,
+                    startedAt: nil,
                     provider: providerID,
                     hostApp: host,
                     sessionIDToken: status.id
@@ -178,7 +178,7 @@ public actor SharedCLIDiscoveryCache {
                             executable: child.provider.rawValue,
                             commandLine: child.provider.rawValue,
                             workingDirectory: child.workspacePath.map { URL(fileURLWithPath: $0) },
-                            startedAt: child.lastUpdated,
+                            startedAt: nil,
                             provider: providerID,
                             hostApp: .custom("T3 Code"),
                             sessionIDToken: child.id
@@ -211,7 +211,7 @@ public actor SharedCLIDiscoveryCache {
             projectName: projectName,
             projectPath: projectURL,
             state: mappedState,
-            startedAt: status.lastUpdated,
+            startedAt: nil,
             lastActivityAt: status.lastUpdated,
             branch: status.gitBranch,
             summary: summaryText,
@@ -222,5 +222,236 @@ public actor SharedCLIDiscoveryCache {
             diagnostics: diagnostics,
             discoveryEvidence: evidence
         )
+    }
+
+    // MARK: - Standalone CLI Enrichment
+
+    private static let syntheticIDPrefixes = ["codex-pid-", "claude-pid-", "agy-pid-", "pid-"]
+
+    private static func isSyntheticSessionID(_ id: String?) -> Bool {
+        guard let trimmed = id?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return true
+        }
+        return syntheticIDPrefixes.contains { trimmed.hasPrefix($0) }
+    }
+
+    private static func normalizedWorkspacePath(_ path: String?) -> String? {
+        guard let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
+            return nil
+        }
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        guard normalized != "/" && normalized != homePath else {
+            return nil
+        }
+        return normalized
+    }
+
+    private static func hasStartTimeConflict(session: AgentSession, status: AgentSessionStatus) -> Bool {
+        guard let statusStart = status.startedAt else { return false }
+        let sessionStart: Date? = {
+            if let pid = status.pid,
+               let proc = session.associatedProcesses.first(where: { Int($0.pid) == Int(pid) }),
+               let procStart = proc.startedAt {
+                return procStart
+            }
+            return session.startedAt
+        }()
+        guard let sessionStart else { return false }
+        return abs(sessionStart.timeIntervalSince(statusStart)) > 2.0
+    }
+
+    private static func hasPIDConflict(session: AgentSession, status: AgentSessionStatus) -> Bool {
+        guard let sp = status.pid.map(Int.init), let ep = session.pid else { return false }
+        return sp != ep
+    }
+
+    private static func hasSessionIDConflict(session: AgentSession, status: AgentSessionStatus) -> Bool {
+        guard !isSyntheticSessionID(status.id) else { return false }
+        if let existingSID = session.providerSessionID, !isSyntheticSessionID(existingSID) {
+            return existingSID != status.id
+        }
+        if !isSyntheticSessionID(session.id) {
+            return session.id != status.id
+        }
+        return false
+    }
+
+    private static func isExactSessionIDMatch(session: AgentSession, status: AgentSessionStatus) -> Bool {
+        guard !isSyntheticSessionID(status.id) else { return false }
+        let matchesID = session.providerSessionID == status.id || session.id == status.id
+        guard matchesID else { return false }
+        guard !hasPIDConflict(session: session, status: status) else { return false }
+        guard !hasStartTimeConflict(session: session, status: status) else { return false }
+        return true
+    }
+
+    private static func isExactPIDMatch(session: AgentSession, status: AgentSessionStatus) -> Bool {
+        guard let sp = status.pid.map(Int.init), let ep = session.pid, sp == ep else { return false }
+        guard !hasStartTimeConflict(session: session, status: status) else { return false }
+        guard !hasSessionIDConflict(session: session, status: status) else { return false }
+        return true
+    }
+
+    /// Enriches discovered provider sessions with standalone CLI statuses using strict correlation:
+    /// 1. Ignores inactive and T3-orchestrated statuses (and any PID belonging to T3).
+    /// 2. Matches by unique exact session ID first (guarding PID and start-time conflicts).
+    /// 3. Matches by unique exact PID second (guarding start-time and session-ID conflicts).
+    /// 4. Falls back to workspace path ONLY when neither has conflicting PID/session ID
+    ///    and exactly one unmatched session and one unmatched status share that non-root/non-home path.
+    /// 5. Optionally appends unmatched live standalone CLI sessions (e.g. Codex CLI not yet in primary discoverer).
+    public static func enrichSessions(
+        _ initialSessions: [AgentSession],
+        with cliStatuses: [AgentSessionStatus],
+        providerID: ProviderID,
+        includeModelInSummary: Bool,
+        appendUnmatchedLiveCLI: Bool
+    ) -> [AgentSession] {
+        let t3ChildPIDs = Set(
+            cliStatuses
+                .filter { $0.surface == .t3Orchestrated }
+                .compactMap { $0.pid.map(Int.init) }
+        )
+
+        var sessions = initialSessions.filter { session in
+            guard let pid = session.pid else { return true }
+            return !t3ChildPIDs.contains(pid)
+        }
+
+        let standaloneStatuses = cliStatuses.filter { status in
+            guard status.surface == .cli && status.state != .inactive else { return false }
+            if let pid = status.pid.map(Int.init), t3ChildPIDs.contains(pid) {
+                return false
+            }
+            return true
+        }
+
+        guard !standaloneStatuses.isEmpty else { return sessions }
+
+        var matchedSessionIndices = Set<Int>()
+        var matchedStatusIndices = Set<Int>()
+
+        func applyEnrichment(at sessionIndex: Int, from status: AgentSessionStatus) {
+            let existing = sessions[sessionIndex]
+            var extraSummary: [String] = []
+            if includeModelInSummary, let model = status.modelName, !model.isEmpty {
+                extraSummary.append(model)
+            }
+            if let usage = status.tokenUsage, usage.totalTokens > 0 {
+                extraSummary.append(formatTokens(usage.totalTokens))
+            }
+
+            let newSummary: String?
+            if !extraSummary.isEmpty {
+                let addition = extraSummary.joined(separator: " • ")
+                newSummary = existing.summary.map { "\($0) • \(addition)" } ?? addition
+            } else {
+                newSummary = existing.summary
+            }
+
+            var newEvidence = existing.discoveryEvidence
+            if let usage = status.tokenUsage, usage.totalTokens > 0 {
+                newEvidence.append(
+                    "Tokens: \(formatTokens(usage.totalTokens)) (in: \(usage.inputTokens), cached: \(usage.cachedInputTokens), out: \(usage.outputTokens))"
+                )
+            }
+
+            sessions[sessionIndex] = AgentSession(
+                id: existing.id,
+                provider: existing.provider,
+                projectName: existing.projectName,
+                projectPath: existing.projectPath,
+                state: existing.state,
+                startedAt: existing.startedAt,
+                lastActivityAt: existing.lastActivityAt,
+                branch: existing.branch,
+                summary: newSummary,
+                pid: existing.pid,
+                providerSessionID: existing.providerSessionID,
+                associatedProcesses: existing.associatedProcesses,
+                hostApp: existing.hostApp,
+                diagnostics: existing.diagnostics,
+                discoveryEvidence: newEvidence
+            )
+        }
+
+        // Pass 1: Unique exact session ID match
+        for (statusIdx, status) in standaloneStatuses.enumerated() where !matchedStatusIndices.contains(statusIdx) {
+            let matchingSessionIndices = sessions.indices.filter { sIdx in
+                !matchedSessionIndices.contains(sIdx) && isExactSessionIDMatch(session: sessions[sIdx], status: status)
+            }
+            guard matchingSessionIndices.count == 1, let sIdx = matchingSessionIndices.first else { continue }
+            let competingStatuses = standaloneStatuses.indices.filter { stIdx in
+                !matchedStatusIndices.contains(stIdx) && isExactSessionIDMatch(session: sessions[sIdx], status: standaloneStatuses[stIdx])
+            }
+            guard competingStatuses.count == 1 else { continue }
+            matchedSessionIndices.insert(sIdx)
+            matchedStatusIndices.insert(statusIdx)
+            applyEnrichment(at: sIdx, from: status)
+        }
+
+        // Pass 2: Unique exact PID match
+        for (statusIdx, status) in standaloneStatuses.enumerated() where !matchedStatusIndices.contains(statusIdx) {
+            let matchingSessionIndices = sessions.indices.filter { sIdx in
+                !matchedSessionIndices.contains(sIdx) && isExactPIDMatch(session: sessions[sIdx], status: status)
+            }
+            guard matchingSessionIndices.count == 1, let sIdx = matchingSessionIndices.first else { continue }
+            let competingStatuses = standaloneStatuses.indices.filter { stIdx in
+                !matchedStatusIndices.contains(stIdx) && isExactPIDMatch(session: sessions[sIdx], status: standaloneStatuses[stIdx])
+            }
+            guard competingStatuses.count == 1 else { continue }
+            matchedSessionIndices.insert(sIdx)
+            matchedStatusIndices.insert(statusIdx)
+            applyEnrichment(at: sIdx, from: status)
+        }
+
+        // Pass 3: Unambiguous path-only fallback (no PID conflict, no session-ID conflict, 1:1 unique path)
+        var unmatchedSessionIndicesByPath: [String: [Int]] = [:]
+        for sIdx in sessions.indices where !matchedSessionIndices.contains(sIdx) {
+            if let path = normalizedWorkspacePath(sessions[sIdx].projectPath?.path) {
+                unmatchedSessionIndicesByPath[path, default: []].append(sIdx)
+            }
+        }
+        var unmatchedStatusIndicesByPath: [String: [Int]] = [:]
+        for stIdx in standaloneStatuses.indices where !matchedStatusIndices.contains(stIdx) {
+            if let path = normalizedWorkspacePath(standaloneStatuses[stIdx].workspacePath) {
+                unmatchedStatusIndicesByPath[path, default: []].append(stIdx)
+            }
+        }
+
+        for (path, sIndices) in unmatchedSessionIndicesByPath {
+            guard sIndices.count == 1,
+                  let stIndices = unmatchedStatusIndicesByPath[path],
+                  stIndices.count == 1,
+                  let sIdx = sIndices.first,
+                  let stIdx = stIndices.first else {
+                continue
+            }
+            let session = sessions[sIdx]
+            let status = standaloneStatuses[stIdx]
+            guard !hasPIDConflict(session: session, status: status),
+                  !hasSessionIDConflict(session: session, status: status),
+                  !hasStartTimeConflict(session: session, status: status) else {
+                continue
+            }
+            matchedSessionIndices.insert(sIdx)
+            matchedStatusIndices.insert(stIdx)
+            applyEnrichment(at: sIdx, from: status)
+        }
+
+        // Pass 4: Optionally append distinct unmatched live CLI sessions
+        if appendUnmatchedLiveCLI {
+            var existingPIDs = Set(sessions.compactMap(\.pid))
+            var existingIDs = Set(sessions.map(\.id))
+            for (stIdx, status) in standaloneStatuses.enumerated() where !matchedStatusIndices.contains(stIdx) {
+                guard let spid = status.pid.map(Int.init) else { continue }
+                guard !existingPIDs.contains(spid), !existingIDs.contains(status.id) else { continue }
+                existingPIDs.insert(spid)
+                existingIDs.insert(status.id)
+                sessions.append(toAgentSession(status, providerID: providerID))
+            }
+        }
+
+        return sessions
     }
 }

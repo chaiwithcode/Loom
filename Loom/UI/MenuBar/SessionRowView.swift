@@ -14,6 +14,7 @@ public struct SessionRowView: View {
     public let session: AgentSession
     public let showProvider: Bool
     public let hideProjectPaths: Bool
+    public let waitingSince: Date?
     @State private var isExpanded: Bool
     @State private var isHovered = false
     private let onExpansionChange: ((Bool) -> Void)?
@@ -23,11 +24,13 @@ public struct SessionRowView: View {
         isExpanded: Bool = false,
         showProvider: Bool = false,
         hideProjectPaths: Bool = false,
+        waitingSince: Date? = nil,
         onExpansionChange: ((Bool) -> Void)? = nil
     ) {
         self.session = session
         self.showProvider = showProvider
         self.hideProjectPaths = hideProjectPaths
+        self.waitingSince = waitingSince
         self._isExpanded = State(initialValue: isExpanded)
         self.onExpansionChange = onExpansionChange
     }
@@ -39,10 +42,16 @@ public struct SessionRowView: View {
     private var sessionHeaderAccessibilityLabel: String {
         let title = "\(session.provider.displayName), \(projectTitle)"
         let status = isExpanded ? "expanded" : "collapsed"
-        if let pid = session.pid {
-            return "\(title), PID \(pid), \(session.state.displayName), \(status)"
+        let stateDescription: String
+        if session.state == .waiting, let waitingSince {
+            stateDescription = Self.accessibilityWaitingDuration(since: waitingSince, now: Date())
+        } else {
+            stateDescription = session.state.displayName
         }
-        return "\(title), \(session.state.displayName), \(status)"
+        if let pid = session.pid {
+            return "\(title), PID \(pid), \(stateDescription), \(status)"
+        }
+        return "\(title), \(stateDescription), \(status)"
     }
 
     private var accentBorderColor: Color? {
@@ -88,7 +97,7 @@ public struct SessionRowView: View {
                         }
 
                         HStack(spacing: 5) {
-                            if let branch = session.branch, !branch.isEmpty {
+                            if let branch = LoomSettings.safeBranch(for: session, hidePaths: hideProjectPaths) {
                                 HStack(spacing: 2) {
                                     Image(systemName: "arrow.triangle.branch")
                                         .font(.system(size: 8))
@@ -102,7 +111,21 @@ public struct SessionRowView: View {
                                     .foregroundStyle(.tertiary)
                             }
 
-                            if hideProjectPaths {
+                            if session.state == .waiting, let waitingSince {
+                                TimelineView(.periodic(from: .now, by: 30)) { context in
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 9))
+                                            .accessibilityHidden(true)
+                                        Text(Self.formatWaitingDuration(since: waitingSince, now: context.date))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityLabel(Self.accessibilityWaitingDuration(since: waitingSince, now: context.date))
+                                }
+                            } else if hideProjectPaths {
                                 if session.processCount > 0 {
                                     Text("\(session.processCount) \(session.processCount == 1 ? "process" : "processes")")
                                         .font(.system(size: 10.5))
@@ -208,7 +231,7 @@ public struct SessionRowView: View {
                 DetailRow(label: "Project", value: hideProjectPaths ? projectTitle : name)
             }
 
-            if let branch = session.branch, !branch.isEmpty {
+            if let branch = LoomSettings.safeBranch(for: session, hidePaths: hideProjectPaths) {
                 DetailRow(label: "Branch", value: branch)
             }
             if let hostApp = session.hostApp {
@@ -251,7 +274,14 @@ public struct SessionRowView: View {
                         .foregroundStyle(.secondary)
 
                     if let sid = session.providerSessionID, !sid.isEmpty {
-                        DetailRow(label: "Session ID", value: sid)
+                        DetailRow(
+                            label: "Session ID",
+                            value: LoomSettings.safeDisplayText(
+                                sid,
+                                hidePaths: hideProjectPaths,
+                                fallback: "Hidden by privacy setting"
+                            )
+                        )
                     }
 
                     if hideProjectPaths {
@@ -299,6 +329,55 @@ public struct SessionRowView: View {
             }
         }
         .padding(.vertical, 1.5)
+    }
+
+    public static func formatWaitingDuration(since: Date, now: Date) -> String {
+        let elapsed = max(0, now.timeIntervalSince(since))
+        if elapsed < 60 {
+            return "Waiting <1m"
+        }
+        let totalMinutes = Int(elapsed / 60)
+        if totalMinutes < 60 {
+            return "Waiting \(totalMinutes)m"
+        }
+        let totalHours = totalMinutes / 60
+        if totalHours < 24 {
+            let remainingMinutes = totalMinutes % 60
+            return remainingMinutes == 0
+                ? "Waiting \(totalHours)h"
+                : "Waiting \(totalHours)h \(remainingMinutes)m"
+        }
+        let totalDays = totalHours / 24
+        if totalDays <= 99 {
+            return "Waiting \(totalDays)d"
+        }
+        return "Waiting 99+d"
+    }
+
+    public static func accessibilityWaitingDuration(since: Date, now: Date) -> String {
+        let elapsed = max(0, now.timeIntervalSince(since))
+        if elapsed < 60 {
+            return "waiting less than 1 minute"
+        }
+        let totalMinutes = Int(elapsed / 60)
+        if totalMinutes < 60 {
+            return totalMinutes == 1 ? "waiting 1 minute" : "waiting \(totalMinutes) minutes"
+        }
+        let totalHours = totalMinutes / 60
+        if totalHours < 24 {
+            let remainingMinutes = totalMinutes % 60
+            let hourText = totalHours == 1 ? "1 hour" : "\(totalHours) hours"
+            if remainingMinutes == 0 {
+                return "waiting \(hourText)"
+            }
+            let minuteText = remainingMinutes == 1 ? "1 minute" : "\(remainingMinutes) minutes"
+            return "waiting \(hourText) \(minuteText)"
+        }
+        let totalDays = totalHours / 24
+        if totalDays <= 99 {
+            return totalDays == 1 ? "waiting 1 day" : "waiting \(totalDays) days"
+        }
+        return "waiting over 99 days"
     }
 
     private func timestamp(_ date: Date) -> String {

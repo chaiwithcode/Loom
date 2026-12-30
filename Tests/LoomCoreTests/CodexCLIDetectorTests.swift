@@ -172,4 +172,172 @@ final class CodexCLIDetectorTests: XCTestCase {
         XCTAssertEqual(active.modelName, "o3")
         XCTAssertEqual(active.tokenUsage?.inputTokens, 100)
     }
+
+    func testDetectRefusesAmbiguousSharedCWDBinding() throws {
+        let calendar = Calendar.current
+        let now = Date()
+        let dayDir = temporaryDirectory
+            .appendingPathComponent("sessions")
+            .appendingPathComponent(String(format: "%04d", calendar.component(.year, from: now)))
+            .appendingPathComponent(String(format: "%02d", calendar.component(.month, from: now)))
+            .appendingPathComponent(String(format: "%02d", calendar.component(.day, from: now)))
+        try FileManager.default.createDirectory(at: dayDir, withIntermediateDirectories: true)
+
+        let url1 = dayDir.appendingPathComponent("rollout-2026-12-29T10-00-00-s1.jsonl")
+        let content1 = """
+        {"timestamp": "2026-12-29T10:00:00Z", "type": "session_meta", "payload": {"id": "sess-1", "cwd": "/Users/dev/SharedRepo", "model": "o3"}}
+        {"timestamp": "2026-12-29T10:01:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 500, "cached_input_tokens": 0, "output_tokens": 100, "reasoning_output_tokens": 0, "total_tokens": 600}}}}
+        """
+        try (content1 + "\n").data(using: .utf8)?.write(to: url1)
+
+        let url2 = dayDir.appendingPathComponent("rollout-2026-12-29T10-05-00-s2.jsonl")
+        let content2 = """
+        {"timestamp": "2026-12-29T10:05:00Z", "type": "session_meta", "payload": {"id": "sess-2", "cwd": "/Users/dev/SharedRepo", "model": "o3-mini"}}
+        {"timestamp": "2026-12-29T10:06:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 200, "cached_input_tokens": 0, "output_tokens": 50, "reasoning_output_tokens": 0, "total_tokens": 250}}}}
+        """
+        try (content2 + "\n").data(using: .utf8)?.write(to: url2)
+
+        let table: [pid_t: MonitoredProcess] = [
+            101: MonitoredProcess(pid: 101, ppid: 1, name: "codex", executablePath: "/usr/local/bin/codex", cwd: "/Users/dev/SharedRepo"),
+            102: MonitoredProcess(pid: 102, ppid: 1, name: "codex", executablePath: "/usr/local/bin/codex", cwd: "/Users/dev/SharedRepo")
+        ]
+
+        let detector = CodexCLIDetector(baseDirectory: temporaryDirectory)
+        let results = detector.detect(processTable: table, t3RootPIDs: [])
+
+        let p1 = try XCTUnwrap(results.first(where: { $0.pid == 101 }))
+        let p2 = try XCTUnwrap(results.first(where: { $0.pid == 102 }))
+        XCTAssertEqual(p1.id, "codex-pid-101")
+        XCTAssertEqual(p2.id, "codex-pid-102")
+        XCTAssertNil(p1.modelName, "Ambiguous shared repo path must not assign model metadata")
+        XCTAssertNil(p2.modelName, "Ambiguous shared repo path must not assign model metadata")
+        XCTAssertNil(p1.tokenUsage, "Ambiguous shared repo path must not assign token usage")
+        XCTAssertNil(p2.tokenUsage, "Ambiguous shared repo path must not assign token usage")
+    }
+
+    func testEnrichSessionsStrictCorrelationAndGuards() {
+        let sharedURL = URL(fileURLWithPath: "/Users/dev/SharedRepo")
+        let t0 = Date(timeIntervalSince1970: 1_790_000_000)
+
+        let sessionA = AgentSession(
+            id: "sess-a",
+            provider: .codex,
+            projectName: "SharedRepo",
+            projectPath: sharedURL,
+            state: .working,
+            startedAt: t0,
+            summary: "Session A",
+            pid: 1001,
+            providerSessionID: "sess-a"
+        )
+        let sessionB = AgentSession(
+            id: "sess-b",
+            provider: .codex,
+            projectName: "SharedRepo",
+            projectPath: sharedURL,
+            state: .working,
+            startedAt: t0,
+            summary: "Session B",
+            pid: 1002,
+            providerSessionID: "sess-b"
+        )
+
+        // 1. Inactive and T3-orchestrated statuses must be ignored; exact sessionID matches even on shared path
+        let statuses: [AgentSessionStatus] = [
+            AgentSessionStatus(
+                id: "sess-inactive",
+                provider: .codex,
+                surface: .cli,
+                pid: nil,
+                projectName: "SharedRepo",
+                workspacePath: sharedURL.path,
+                modelName: "should-ignore-inactive",
+                state: .inactive,
+                tokenUsage: TokenUsageSnapshot(inputTokens: 999)
+            ),
+            AgentSessionStatus(
+                id: "sess-t3",
+                provider: .codex,
+                surface: .t3Orchestrated,
+                pid: 1002,
+                parentT3PID: 99,
+                projectName: "SharedRepo",
+                workspacePath: sharedURL.path,
+                modelName: "should-ignore-t3",
+                state: .working,
+                tokenUsage: TokenUsageSnapshot(inputTokens: 888)
+            ),
+            AgentSessionStatus(
+                id: "sess-a",
+                provider: .codex,
+                surface: .cli,
+                pid: 1001,
+                projectName: "SharedRepo",
+                workspacePath: sharedURL.path,
+                modelName: "o3",
+                state: .working,
+                tokenUsage: TokenUsageSnapshot(inputTokens: 300, outputTokens: 50),
+                startedAt: t0
+            )
+        ]
+
+        let enriched = SharedCLIDiscoveryCache.enrichSessions(
+            [sessionA, sessionB],
+            with: statuses,
+            providerID: .codex,
+            includeModelInSummary: true,
+            appendUnmatchedLiveCLI: false
+        )
+
+        XCTAssertEqual(enriched.count, 1, "T3-orchestrated PID 1002 must be excluded from standalone Codex list")
+        XCTAssertEqual(enriched[0].id, "sess-a")
+        XCTAssertTrue(enriched[0].summary?.contains("o3") == true)
+        XCTAssertTrue(enriched[0].summary?.contains("350 tok") == true)
+        XCTAssertFalse(enriched[0].summary?.contains("should-ignore") == true)
+
+        // 2. Conflicting PID must NEVER match by shared path alone
+        let conflictingStatus = AgentSessionStatus(
+            id: "codex-pid-2099",
+            provider: .codex,
+            surface: .cli,
+            pid: 2099,
+            projectName: "SharedRepo",
+            workspacePath: sharedURL.path,
+            modelName: "wrong-pid-model",
+            state: .working,
+            tokenUsage: TokenUsageSnapshot(inputTokens: 777)
+        )
+        let afterConflict = SharedCLIDiscoveryCache.enrichSessions(
+            [sessionA],
+            with: [conflictingStatus],
+            providerID: .codex,
+            includeModelInSummary: true,
+            appendUnmatchedLiveCLI: true
+        )
+        XCTAssertEqual(afterConflict.count, 2, "Distinct live PID must be preserved as separate session")
+        let aAfter = try? XCTUnwrap(afterConflict.first(where: { $0.id == "sess-a" }))
+        XCTAssertFalse(aAfter?.summary?.contains("wrong-pid-model") == true)
+
+        // 3. PID reuse guard: same PID with conflicting actual startedAt must NOT enrich
+        let reusedPIDStatus = AgentSessionStatus(
+            id: "codex-pid-1001",
+            provider: .codex,
+            surface: .cli,
+            pid: 1001,
+            projectName: "SharedRepo",
+            workspacePath: sharedURL.path,
+            modelName: "reused-pid-model",
+            state: .working,
+            tokenUsage: TokenUsageSnapshot(inputTokens: 555),
+            startedAt: t0.addingTimeInterval(3600)
+        )
+        let afterReuse = SharedCLIDiscoveryCache.enrichSessions(
+            [sessionA],
+            with: [reusedPIDStatus],
+            providerID: .codex,
+            includeModelInSummary: true,
+            appendUnmatchedLiveCLI: false
+        )
+        XCTAssertFalse(afterReuse[0].summary?.contains("reused-pid-model") == true)
+    }
 }

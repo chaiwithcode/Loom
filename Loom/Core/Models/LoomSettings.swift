@@ -821,17 +821,78 @@ public final class LoomSettings {
         return true
     }
 
+    public nonisolated static func containsPath(_ value: String) -> Bool {
+        value.contains("/") || value.contains("~") || value.contains("\\") || value.lowercased().contains("file://")
+    }
+
     public nonisolated static func safeProjectName(for session: AgentSession, hidePaths: Bool) -> String {
         let raw = session.projectName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = session.projectPath?.lastPathComponent ?? "Untitled Project"
         let candidate = (raw == nil || raw!.isEmpty) ? fallback : raw!
         if hidePaths {
-            if candidate.contains("/") || candidate.contains("~") {
-                let last = URL(fileURLWithPath: candidate).lastPathComponent
-                return last.isEmpty ? "Project" : last
+            if containsPath(candidate) {
+                let normalized = candidate
+                    .replacingOccurrences(of: "file://", with: "")
+                    .replacingOccurrences(of: "\\", with: "/")
+                let last = URL(fileURLWithPath: normalized).lastPathComponent
+                return (last.isEmpty || last == "/" || last == "~") ? "Project" : last
             }
         }
         return candidate
+    }
+
+    public nonisolated static func safeBranch(for session: AgentSession, hidePaths: Bool) -> String? {
+        guard !hidePaths else { return nil }
+        guard let branch = session.branch?.trimmingCharacters(in: .whitespacesAndNewlines), !branch.isEmpty else {
+            return nil
+        }
+        return branch
+    }
+
+    public nonisolated static func safeSessionID(for session: AgentSession, hidePaths: Bool) -> String? {
+        let candidate = session.providerSessionID ?? (!session.id.isEmpty ? session.id : nil)
+        guard let sid = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty else {
+            return nil
+        }
+        if hidePaths && containsPath(sid) {
+            return nil
+        }
+        return sid
+    }
+
+    public nonisolated static func safeDisplayText(_ value: String, hidePaths: Bool, fallback: String = "Hidden") -> String {
+        guard hidePaths && containsPath(value) else { return value }
+        return fallback
+    }
+
+    public nonisolated static func safeCopiedMetadata(for session: AgentSession, hideProjectPaths: Bool) -> String {
+        var lines: [String] = []
+        lines.append("Provider: \(session.provider.displayName)")
+        if hideProjectPaths {
+            lines.append("Project: \(safeProjectName(for: session, hidePaths: true))")
+        } else {
+            if let path = session.formattedProjectPath ?? session.projectPath?.path {
+                lines.append("Repository: \(path)")
+            } else if let name = session.projectName, !name.isEmpty {
+                lines.append("Project: \(name)")
+            }
+        }
+        if let branch = safeBranch(for: session, hidePaths: hideProjectPaths) {
+            lines.append("Branch: \(branch)")
+        }
+        lines.append("State: \(session.state.displayName)")
+        if let pid = session.pid {
+            lines.append("PID: \(pid)")
+        }
+        if let host = session.hostApp {
+            lines.append("Host: \(host.displayName)")
+        }
+        if let sid = session.providerSessionID, !sid.isEmpty {
+            if !hideProjectPaths || !containsPath(sid) {
+                lines.append("Session ID: \(sid)")
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 }
 

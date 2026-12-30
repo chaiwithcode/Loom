@@ -220,12 +220,10 @@ public final class AntigravityProvider: AgentProvider, Sendable {
             return await storage.reconcile(newSessions: finalSessions, now: Date())
         }
 
-        // 4. Graceful degradation: if metadata failed or was empty, fall back to running processes
+        // 4. Graceful degradation: if metadata failed or was empty, fall back to real running processes only
         if metadataStatus == .unavailable {
             let duration = Date().timeIntervalSince(startTime)
-            let effectiveProcesses = runningProcesses.isEmpty ? [
-                AgentProcess(pid: 0, executable: "agy", commandLine: "agy", provider: .antigravity)
-            ] : runningProcesses
+            let effectiveProcesses = runningProcesses.filter { $0.pid > 0 }
 
             // Group running processes into distinct logical CLI sessions
             let pids = Set(effectiveProcesses.map(\.pid))
@@ -265,7 +263,7 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                 } else if isDaemon {
                     sessionState = .idle
                 } else {
-                    sessionState = .waiting
+                    sessionState = .unknown
                 }
 
                 var evidence: [String] = ["Process fallback: \(root.executable.isEmpty ? "agy" : URL(fileURLWithPath: root.executable).lastPathComponent)"]
@@ -282,14 +280,12 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                 } else if isDaemon {
                     evidence.append("State: Idle (language server daemon idling)")
                 } else {
-                    evidence.append("State: Waiting (interactive session awaiting input)")
+                    evidence.append("State: Unknown (no worker subprocesses or session metadata)")
                 }
 
                 let stableID: String
                 if let token = root.sessionIDToken, !token.isEmpty {
                     stableID = "antigravity-\(token)"
-                } else if root.pid == 0 {
-                    stableID = "antigravity-fallback"
                 } else {
                     stableID = "antigravity-\(root.pid)"
                 }
@@ -306,7 +302,7 @@ public final class AntigravityProvider: AgentProvider, Sendable {
                     lastActivityAt: lastActivity,
                     branch: resolved.branch,
                     summary: resolved.projectName,
-                    pid: root.pid == 0 ? nil : Int(root.pid),
+                    pid: Int(root.pid),
                     providerSessionID: root.sessionIDToken,
                     associatedProcesses: cluster,
                     hostApp: root.hostApp ?? .antigravity,
@@ -317,7 +313,7 @@ public final class AntigravityProvider: AgentProvider, Sendable {
             }
 
             let diagnostics = ProviderDiscoveryDiagnostics(
-                processesDetected: runningProcesses.count > 0 ? runningProcesses.count : 1,
+                processesDetected: effectiveProcesses.count,
                 logicalSessions: sessions.count,
                 workspacesResolved: workspacesResolvedCount,
                 metadataStatus: metadataStatus,

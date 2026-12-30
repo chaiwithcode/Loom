@@ -13,7 +13,7 @@ public struct AppVersion: Equatable, Hashable, Sendable {
     public let buildVersion: String?
     public let isDevelopmentBuild: Bool
 
-    public static let fallbackMarketingVersion = "2.2.0"
+    public static let fallbackMarketingVersion = "2.2.1"
 
     public init(
         marketingVersion: String,

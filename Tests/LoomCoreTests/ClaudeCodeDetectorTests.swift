@@ -154,4 +154,28 @@ final class ClaudeCodeDetectorTests: XCTestCase {
         XCTAssertEqual(active.modelName, "claude-3-7-sonnet")
         XCTAssertEqual(active.tokenUsage?.inputTokens, 300)
     }
+
+    func testDetectRefusesAmbiguousWorktreeOrSameRepoTranscripts() throws {
+        let projectsDir = temporaryDirectory.appendingPathComponent("projects").appendingPathComponent("-Users-dev-Repo")
+        try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+
+        let f1 = projectsDir.appendingPathComponent("s1.jsonl")
+        let f2 = projectsDir.appendingPathComponent("s2.jsonl")
+        let l1 = "{\"sessionId\": \"claude-s1\", \"cwd\": \"/Users/dev/Repo\", \"type\": \"assistant\", \"message\": {\"id\": \"m1\", \"model\": \"claude-sonnet\", \"usage\": {\"input_tokens\": 100, \"output_tokens\": 20}}}\n"
+        let l2 = "{\"sessionId\": \"claude-s2\", \"cwd\": \"/Users/dev/Repo\", \"type\": \"assistant\", \"message\": {\"id\": \"m2\", \"model\": \"claude-opus\", \"usage\": {\"input_tokens\": 900, \"output_tokens\": 200}}}\n"
+        try l1.data(using: .utf8)?.write(to: f1)
+        try l2.data(using: .utf8)?.write(to: f2)
+
+        let table: [pid_t: MonitoredProcess] = [
+            301: MonitoredProcess(pid: 301, ppid: 1, name: "claude", executablePath: "/usr/local/bin/claude", cwd: "/Users/dev/Repo")
+        ]
+
+        let detector = ClaudeCodeDetector(baseDirectory: temporaryDirectory)
+        let results = detector.detect(processTable: table, t3RootPIDs: [])
+
+        let live = try XCTUnwrap(results.first(where: { $0.pid == 301 }))
+        XCTAssertEqual(live.id, "claude-pid-301")
+        XCTAssertNil(live.modelName, "Multiple transcripts sharing a repo path must not be guessed onto a live PID")
+        XCTAssertNil(live.tokenUsage, "Multiple transcripts sharing a repo path must not assign token usage")
+    }
 }

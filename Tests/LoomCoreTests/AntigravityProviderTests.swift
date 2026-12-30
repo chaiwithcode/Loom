@@ -549,12 +549,24 @@ final class AntigravityProviderTests: XCTestCase {
             storeInspector: storeInspector
         )
 
-        // Store failure must degrade gracefully without throwing, producing a usable session with diagnostics
+        // Store failure must degrade gracefully without throwing, never synthesize a PID 0 fake session,
+        // and still expose diagnostics and degraded availability.
         let sessions = try await provider.discoverSessions()
-        XCTAssertFalse(sessions.isEmpty)
-        XCTAssertEqual(sessions[0].diagnostics?.metadataStatus, .unavailable)
-        XCTAssertNotNil(sessions[0].diagnostics?.metadataError)
-        XCTAssertTrue(sessions[0].diagnostics?.metadataError?.contains("Failed to read database") == true)
+        XCTAssertTrue(sessions.isEmpty)
+
+        let diagnostics = await provider.lastDiagnostics()
+        XCTAssertEqual(diagnostics?.processesDetected, 0)
+        XCTAssertEqual(diagnostics?.logicalSessions, 0)
+        XCTAssertEqual(diagnostics?.metadataStatus, .unavailable)
+        XCTAssertNotNil(diagnostics?.metadataError)
+        XCTAssertTrue(diagnostics?.metadataError?.contains("Failed to read database") == true)
+
+        let availability = await provider.availability()
+        if case .degraded(let reason) = availability {
+            XCTAssertTrue(reason.contains("Failed to read database"))
+        } else {
+            XCTFail("Expected .degraded availability when store fails, got: \(availability)")
+        }
     }
 
     func testAntigravityGracefulDegradationWithRunningProcess() async throws {
@@ -654,7 +666,7 @@ final class AntigravityProviderTests: XCTestCase {
         let session2 = sessions.first { $0.id == "antigravity-2001" }
         XCTAssertNotNil(session2)
         XCTAssertEqual(session2?.projectName, "SmartRemote")
-        XCTAssertEqual(session2?.state, .waiting, "Interactive CLI without workers should be .waiting")
+        XCTAssertEqual(session2?.state, .unknown, "Interactive CLI without workers or metadata must be .unknown, not .waiting")
         XCTAssertEqual(session2?.associatedProcesses.count, 1)
         XCTAssertEqual(session2?.hostApp, .cursor)
         XCTAssertEqual(session2?.diagnostics?.metadataStatus, .unavailable)
@@ -796,6 +808,42 @@ final class AntigravityProviderTests: XCTestCase {
         XCTAssertNil(session.startedAt, "startedAt must be nil without true start field")
         XCTAssertNil(session.lastActivityAt, "lastActivityAt must be nil when lastModifiedTime is empty (no Date() fallback)")
         XCTAssertEqual(session.state, .waiting)
+    }
+
+    func testSharedCLIDiscoveryCacheDoesNotManufactureStartedAt() {
+        let observedAt = Date(timeIntervalSince1970: 1_790_000_000)
+        let childStatus = AgentSessionStatus(
+            id: "child-conv-1",
+            provider: .codex,
+            surface: .t3Orchestrated,
+            pid: 4321,
+            parentT3PID: 1234,
+            projectName: "Loom",
+            workspacePath: "/Users/developer/Desktop/Projects/oss/Loom",
+            state: .working,
+            lastUpdated: observedAt
+        )
+        let parentStatus = AgentSessionStatus(
+            id: "parent-conv-1",
+            provider: .antigravity,
+            surface: .cli,
+            pid: 1234,
+            projectName: "Loom",
+            workspacePath: "/Users/developer/Desktop/Projects/oss/Loom",
+            state: .working,
+            lastUpdated: observedAt
+        )
+
+        let session = SharedCLIDiscoveryCache.toAgentSession(
+            parentStatus,
+            providerID: .antigravity,
+            orchestratedChildren: [childStatus]
+        )
+
+        XCTAssertNil(session.startedAt, "toAgentSession has no true start evidence and must keep startedAt nil")
+        XCTAssertEqual(session.lastActivityAt, observedAt)
+        XCTAssertEqual(session.associatedProcesses.count, 2)
+        XCTAssertTrue(session.associatedProcesses.allSatisfy { $0.startedAt == nil }, "Associated and child processes must not copy lastUpdated into startedAt")
     }
 
     func testDefaultAntigravityStoreInspectorPropagatesErrorsOnCorruptDatabase() async throws {

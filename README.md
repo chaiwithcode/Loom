@@ -1,6 +1,6 @@
 <p align="center"><img src="Resources/LoomIconMaster.png" width="144" alt="Three strands woven into one Loom"></p>
 <h1 align="center">Loom</h1>
-<p align="center"><strong>Your agents, at a glance.</strong><br>See what Codex, Claude Code, and Antigravity are doing on your Mac in one native menu bar app.<br><br>
+<p align="center"><strong>Your agents, at a glance.</strong><br>See what T3 Code, Codex, Claude Code, and Antigravity are doing on your Mac in one native menu bar app.<br><br>
 <strong><a href="https://github.com/chaiwithcode/Loom/releases/latest">Download Loom</a> &nbsp;·&nbsp; <a href="#installation">Installation</a> &nbsp;·&nbsp; <a href="https://chaiwithcode.github.io/Loom/">Website</a> &nbsp;·&nbsp; <a href="https://github.com/chaiwithcode/Loom">GitHub</a></strong></p>
 
 <p align="center">
@@ -8,9 +8,9 @@
   <br><sub><a href="https://github.com/chaiwithcode/Loom/releases/download/v2.0.0/Loom-Demo-16x9.mp4">Watch the Loom 2.0 trailer</a> · Session and quota examples are illustrative demo data.</sub>
 </p>
 
-Loom is a local-first macOS app for keeping track of local AI coding agent sessions. Check which sessions are working, waiting, idle, or need attention, and open diagnostics when discovery needs a closer look. Loom observes local processes and provider data; it does not control agents or edit your projects.
+Loom watches local coding agents on your Mac and shows which sessions need your attention. Check which sessions are working, waiting, idle, or failed, and open diagnostics when discovery needs a closer look. Loom observes local processes and provider data; it does not control agents or edit your projects.
 
-**Loom 2.0.0** supports Apple Silicon (`arm64`) and macOS 14 or later. See the [2.0 release notes](docs/RELEASE_NOTES_v2.0.0.md) for details.
+**Loom 2.2.1** supports Apple Silicon (`arm64`) and macOS 14 or later, with reliable standalone CLI correlation, notification deep-link routing, hardened path/ID/branch privacy redaction, and attention-prioritized widget overflow handling. See the [2.2.1 release notes](docs/RELEASE_NOTES_v2.2.1.md) (and [2.2.0](docs/RELEASE_NOTES_v2.2.0.md), [2.0](docs/RELEASE_NOTES_v2.0.0.md)) for details.
 
 ## Installation
 
@@ -32,13 +32,13 @@ The Sessions view brings agent activity into one place. Waiting and failed sessi
 
 <p align="center"><a href="docs/loom-2.0-desktop-sessions.png"><img src="docs/loom-2.0-window-sessions.png" width="380" alt="Loom 2.0 Sessions view with session states, provider filters, search, and activity filters"></a></p>
 
-Search by repository, branch, or host app, then filter by attention, working, or recent activity. Available actions include focusing the host app, copying process or session details, and revealing a workspace in Finder.
+Search by repository, branch, or host app, then filter by attention, working, or recent activity. Available actions include focusing the **host app** (not an individual agent thread), copying process or session details, and revealing a workspace in Finder.
 
-In Settings, the menu bar can show the number of detected waiting or failed sessions. Unknown means Loom does not have enough evidence to determine a session's state.
+In Settings, the menu bar can show the number of detected waiting or failed sessions. Unknown means Loom does not have enough evidence to determine a session's state. `Waiting 6m` means Loom has seen the session waiting for six minutes. The timer resets when the session resumes or Loom loses contact.
 
-Loom supports session discovery for **OpenAI Codex**, **Google Antigravity**, and **Anthropic Claude Code**. Discovery and workspace details depend on the evidence each provider exposes locally; Loom reports diagnostics rather than guaranteeing a session for every repository or process.
+Loom supports session discovery for **T3 Code**, **OpenAI Codex**, **Google Antigravity**, and **Anthropic Claude Code**. Discovery and workspace details depend on the evidence each provider exposes locally; Loom reports diagnostics rather than guaranteeing a session for every repository or process.
 
-*Loom is an independent open-source project and is not affiliated with or endorsed by OpenAI, Anthropic, or Google.*
+*Loom is an independent open-source project and is not affiliated with or endorsed by T3 Code, OpenAI, Anthropic, or Google.*
 
 ## Quotas and notifications
 

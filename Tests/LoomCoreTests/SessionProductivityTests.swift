@@ -522,4 +522,84 @@ final class SessionProductivityTests: XCTestCase {
 
         XCTAssertEqual(sanitized, "Error details sanitized by privacy setting")
     }
+
+    func testPrivacyModeProtectsPathsPathBearingIDsBranchesAndEvidence() {
+        let session = AgentSession(
+            id: "/Users/alice/secret-repo/run-1",
+            provider: .claude,
+            projectName: "/Users/alice/secret-repo",
+            projectPath: URL(fileURLWithPath: "/Users/alice/secret-repo"),
+            state: .working,
+            branch: "feature/private-client",
+            summary: "Working in /Users/alice/secret-repo/Sources",
+            pid: 4242,
+            providerSessionID: "~/secret-repo/session-9",
+            hostApp: .terminal,
+            discoveryEvidence: ["Path: /Users/alice/secret-repo"]
+        )
+
+        XCTAssertTrue(LoomSettings.containsPath("/Users/alice/secret-repo"))
+        XCTAssertTrue(LoomSettings.containsPath("~/secret-repo/session-9"))
+        XCTAssertTrue(LoomSettings.containsPath("file:///tmp/repo"))
+        XCTAssertFalse(LoomSettings.containsPath("uuid-1234-5678"))
+
+        XCTAssertEqual(LoomSettings.safeProjectName(for: session, hidePaths: true), "secret-repo")
+        XCTAssertNil(LoomSettings.safeBranch(for: session, hidePaths: true))
+        XCTAssertNil(LoomSettings.safeSessionID(for: session, hidePaths: true))
+
+        let copied = LoomSettings.safeCopiedMetadata(for: session, hideProjectPaths: true)
+        XCTAssertFalse(copied.contains("/Users/alice"))
+        XCTAssertFalse(copied.contains("~/secret-repo"))
+        XCTAssertFalse(copied.contains("feature/private-client"))
+        XCTAssertFalse(copied.contains("Session ID:"))
+        XCTAssertFalse(copied.contains("Branch:"))
+        XCTAssertTrue(copied.contains("Project: secret-repo"))
+    }
+
+    func testWidgetSelectProvidersFitsFourAndPrioritizesAttention() throws {
+        let p1 = ProviderWidgetSummary(id: "codex", displayName: "Codex", sessionCount: 1, healthStatus: "available", isDegradedOrUnavailable: false, lifecycleSummary: "1 active", attentionSessionCount: 0)
+        let p2 = ProviderWidgetSummary(id: "claude", displayName: "Claude Code", sessionCount: 0, healthStatus: "available", isDegradedOrUnavailable: false, lifecycleSummary: nil, attentionSessionCount: 0)
+        let p3 = ProviderWidgetSummary(id: "antigravity", displayName: "Antigravity", sessionCount: 2, healthStatus: "available", isDegradedOrUnavailable: false, lifecycleSummary: "2 active", attentionSessionCount: 0)
+        let p4 = ProviderWidgetSummary(id: "t3code", displayName: "T3 Code", sessionCount: 1, healthStatus: "available", isDegradedOrUnavailable: false, lifecycleSummary: "1 waiting", attentionSessionCount: 1)
+
+        // When 4 fit, all 4 are returned with zero overflow
+        let fitFour = LoomWidgetSnapshot.selectProviders([p1, p2, p3, p4], maxCount: 4)
+        XCTAssertEqual(fitFour.displayed.count, 4)
+        XCTAssertEqual(fitFour.overflowCount, 0)
+        XCTAssertFalse(fitFour.overflowHasAttention)
+
+        // When constrained to 3, waiting provider (p4) is promoted ahead of idle/active ones
+        let fitThree = LoomWidgetSnapshot.selectProviders([p1, p2, p3, p4], maxCount: 3)
+        XCTAssertEqual(fitThree.displayed.map(\.id), ["t3code", "codex", "antigravity"])
+        XCTAssertEqual(fitThree.overflowCount, 1)
+        XCTAssertFalse(fitThree.overflowHasAttention)
+
+        // When 2 providers wait and only 1 fits, overflowHasAttention is true
+        let p5 = ProviderWidgetSummary(id: "extra", displayName: "Extra", sessionCount: 1, healthStatus: "available", isDegradedOrUnavailable: false, lifecycleSummary: "1 failed", attentionSessionCount: 1)
+        let constrained = LoomWidgetSnapshot.selectProviders([p1, p4, p5], maxCount: 1)
+        XCTAssertEqual(constrained.displayed.map(\.id), ["t3code"])
+        XCTAssertEqual(constrained.overflowCount, 2)
+        XCTAssertTrue(constrained.overflowHasAttention)
+
+        // Backward-compatible decoding without attentionSessionCount infers from lifecycleSummary
+        let legacyJSON = """
+        {"id":"legacy","displayName":"Legacy","sessionCount":1,"healthStatus":"available","isDegradedOrUnavailable":false,"lifecycleSummary":"1 waiting"}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(ProviderWidgetSummary.self, from: legacyJSON)
+        XCTAssertNil(decoded.attentionSessionCount)
+        XCTAssertTrue(decoded.needsAttention)
+    }
+
+    @MainActor
+    func testWidgetSnapshotSanitizesPrivacyFields() {
+        let store = SessionStore(providers: [], enabledProviderIDs: [])
+        let defaults = UserDefaults(suiteName: "LoomWidgetPrivacy.\(UUID().uuidString)")!
+        let settings = LoomSettings(defaults: defaults)
+        settings.hideProjectPaths = true
+        store.settings = settings
+
+        let snapshot = LoomWidgetSnapshot.make(from: store)
+        let encoded = (try? JSONEncoder().encode(snapshot)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        XCTAssertFalse(encoded.contains("/Users/"))
+    }
 }

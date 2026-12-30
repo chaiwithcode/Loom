@@ -164,44 +164,76 @@ public struct MenuBarStatusLabel: View {
         self.settings = settings
     }
 
-    private var result: MenuBarStatusResult {
-        let mode = settings?.menuBarStatusMode ?? .iconOnly
-        return MenuBarStatusEvaluator.evaluate(mode: mode, snapshots: store.providerSnapshots)
+    private var mode: MenuBarStatusMode {
+        settings?.menuBarStatusMode ?? .iconOnly
     }
 
     public var body: some View {
+        let currentMode = mode
+        let status = MenuBarStatusEvaluator.evaluate(mode: currentMode, snapshots: store.providerSnapshots)
+
         HStack(spacing: 4) {
             Image(nsImage: LoomIcon.menuBarImage)
                 .renderingMode(.template)
 
-            if let text = result.text {
-                Text(text)
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-            } else if result.hasAttention {
-                Text("\(result.attentionCount)")
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .foregroundStyle(.orange)
-            }
+            if currentMode == .needsAttentionCount {
+                needsAttentionBadge(for: status)
+            } else {
+                if let text = status.text {
+                    Text(text)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                } else if status.hasAttention {
+                    Text("\(status.attentionCount)")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(.orange)
+                }
 
-            if result.hasAttention {
-                Circle()
-                    .fill(Color.orange)
-                    .frame(width: 5, height: 5)
+                if status.hasAttention {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 5, height: 5)
+                }
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityDescription)
+        .accessibilityLabel(accessibilityDescription(for: status))
     }
 
-    private var accessibilityDescription: String {
-        var parts: [String] = ["Loom"]
-        if let text = result.text {
-            parts.append(text)
-        } else if result.hasAttention {
-            parts.append("\(result.attentionCount) waiting")
+    private func needsAttentionBadge(for status: MenuBarStatusResult) -> some View {
+        ZStack(alignment: .leading) {
+            needsAttentionBadgeContent(text: "99+")
+                .hidden()
+                .accessibilityHidden(true)
+
+            if status.hasAttention {
+                let displayText = status.attentionCount > 99 ? "99+" : "\(status.attentionCount)"
+                needsAttentionBadgeContent(text: displayText)
+            }
         }
-        if result.hasAttention {
-            parts.append("\(result.attentionCount) \(result.attentionCount == 1 ? "session needs" : "sessions need") attention")
+    }
+
+    private func needsAttentionBadgeContent(text: String) -> some View {
+        HStack(spacing: 4) {
+            Text(text)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+            Circle()
+                .fill(Color.orange)
+                .frame(width: 5, height: 5)
+        }
+    }
+
+    private func accessibilityDescription(for status: MenuBarStatusResult) -> String {
+        var parts: [String] = ["Loom"]
+        if let text = status.text {
+            parts.append(text)
+        } else if status.hasAttention {
+            parts.append("\(status.attentionCount) waiting")
+        }
+        if status.hasAttention {
+            parts.append("\(status.attentionCount) \(status.attentionCount == 1 ? "session needs" : "sessions need") attention")
         }
         return parts.joined(separator: ", ")
     }

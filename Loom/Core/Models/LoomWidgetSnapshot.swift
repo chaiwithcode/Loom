@@ -118,6 +118,7 @@ public struct ProviderWidgetSummary: Codable, Sendable, Equatable, Identifiable 
     public let isDegradedOrUnavailable: Bool
     public let lifecycleSummary: String?
     public let usage: ProviderUsageWidgetSummary?
+    public let attentionSessionCount: Int?
 
     public init(
         id: String,
@@ -126,7 +127,8 @@ public struct ProviderWidgetSummary: Codable, Sendable, Equatable, Identifiable 
         healthStatus: String,
         isDegradedOrUnavailable: Bool,
         lifecycleSummary: String? = nil,
-        usage: ProviderUsageWidgetSummary? = nil
+        usage: ProviderUsageWidgetSummary? = nil,
+        attentionSessionCount: Int? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -135,10 +137,20 @@ public struct ProviderWidgetSummary: Codable, Sendable, Equatable, Identifiable 
         self.isDegradedOrUnavailable = isDegradedOrUnavailable
         self.lifecycleSummary = lifecycleSummary
         self.usage = usage
+        self.attentionSessionCount = attentionSessionCount
     }
 
     public var isEnabled: Bool {
         healthStatus.lowercased() != "disabled"
+    }
+
+    public var needsAttention: Bool {
+        guard isEnabled else { return false }
+        if let attentionSessionCount {
+            return attentionSessionCount > 0
+        }
+        guard let lower = lifecycleSummary?.lowercased() else { return false }
+        return lower.contains("waiting") || lower.contains("failed")
     }
 
     public var usageStatus: ProviderUsageStatus {
@@ -186,10 +198,74 @@ public enum WidgetSnapshotState: String, Codable, Sendable, Equatable {
     case stale
 }
 
+/// Result of selecting providers for a constrained widget layout.
+public struct WidgetProviderSelection: Equatable, Sendable {
+    public let displayed: [ProviderWidgetSummary]
+    public let overflowCount: Int
+    public let overflowHasAttention: Bool
+
+    public init(
+        displayed: [ProviderWidgetSummary],
+        overflowCount: Int,
+        overflowHasAttention: Bool
+    ) {
+        self.displayed = displayed
+        self.overflowCount = overflowCount
+        self.overflowHasAttention = overflowHasAttention
+    }
+}
+
 /// A compact, privacy-safe snapshot of resolved Loom agent sessions and provider states.
 /// Designed for atomic exchange with WidgetKit extensions.
 public struct LoomWidgetSnapshot: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
+
+    /// Selects providers for display in constrained widget layouts:
+    /// - Prioritizes enabled providers needing attention (waiting/failed) first,
+    ///   then active enabled providers, then other enabled providers, then disabled.
+    /// - Preserves original relative order within the same priority tier.
+    /// - Explicitly reports overflow count and whether hidden providers need attention.
+    public static func selectProviders(
+        _ providers: [ProviderWidgetSummary],
+        maxCount: Int
+    ) -> WidgetProviderSelection {
+        guard maxCount > 0 else {
+            return WidgetProviderSelection(
+                displayed: [],
+                overflowCount: providers.count,
+                overflowHasAttention: providers.contains(where: \.needsAttention)
+            )
+        }
+        guard providers.count > maxCount else {
+            return WidgetProviderSelection(
+                displayed: providers,
+                overflowCount: 0,
+                overflowHasAttention: false
+            )
+        }
+
+        func priorityRank(_ provider: ProviderWidgetSummary) -> Int {
+            if !provider.isEnabled { return 3 }
+            if provider.needsAttention { return 0 }
+            if provider.sessionCount > 0 { return 1 }
+            return 2
+        }
+
+        let prioritized = providers.enumerated().sorted { lhs, rhs in
+            let lr = priorityRank(lhs.element)
+            let rr = priorityRank(rhs.element)
+            if lr != rr { return lr < rr }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+
+        let displayed = Array(prioritized.prefix(maxCount))
+        let overflow = prioritized.dropFirst(maxCount)
+        return WidgetProviderSelection(
+            displayed: displayed,
+            overflowCount: overflow.count,
+            overflowHasAttention: overflow.contains(where: \.needsAttention)
+        )
+    }
 
     public let schemaVersion: Int
     public let timestamp: Date

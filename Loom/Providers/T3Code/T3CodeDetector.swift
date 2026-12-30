@@ -46,32 +46,28 @@ public struct T3ActiveThreadRecord: Sendable, Equatable {
     public let pendingRequestsCount: Int
     public let updatedAt: Date?
 
+    public var activeState: AgentRunState? {
+        T3CodeDetector.positiveRunState(
+            runStatus: runStatus,
+            pendingRequestsCount: pendingRequestsCount
+        )
+    }
+
     public var state: AgentRunState {
-        if pendingRequestsCount > 0 {
-            return .awaitingApproval
-        }
-        if let status = runStatus?.lowercased() {
-            if ["running", "starting", "preparing"].contains(status) {
-                return .working
-            }
-            if ["needs-attention", "waiting"].contains(status) {
-                return .awaitingApproval
-            }
-        }
-        return .idle
+        activeState ?? .inactive
     }
 }
 
 public final class T3CodeDetector: Sendable {
     public let baseDirectory: URL
     private let urlSession: URLSession
-    private let reader: BoundedJSONLReader
 
     public init(
         baseDirectory: URL? = nil,
         urlSession: URLSession? = nil,
         reader: BoundedJSONLReader = BoundedJSONLReader()
     ) {
+        _ = reader
         if let baseDirectory = baseDirectory {
             self.baseDirectory = baseDirectory
         } else if let envPath = ProcessInfo.processInfo.environment["T3CODE_HOME"], !envPath.isEmpty {
@@ -79,8 +75,6 @@ public final class T3CodeDetector: Sendable {
         } else {
             self.baseDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".t3")
         }
-
-        self.reader = reader
 
         if let session = urlSession {
             self.urlSession = session
@@ -140,11 +134,77 @@ public final class T3CodeDetector: Sendable {
         return false
     }
 
+    static func positiveRunState(
+        runStatus: String?,
+        pendingRequestsCount: Int = 0
+    ) -> AgentRunState? {
+        if pendingRequestsCount > 0 {
+            return .awaitingApproval
+        }
+        guard let normalized = runStatus?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+              !normalized.isEmpty else {
+            return nil
+        }
+        switch normalized {
+        case "running", "starting", "preparing":
+            return .working
+        case "needs-attention", "waiting":
+            return .awaitingApproval
+        default:
+            return nil
+        }
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func columnText(_ stmt: OpaquePointer, index: Int32) -> String? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL,
+              let ptr = sqlite3_column_text(stmt, index) else {
+            return nil
+        }
+        return String(cString: ptr)
+    }
+
+    private static func parseISO8601Date(_ string: String?) -> Date? {
+        guard let string = nonEmpty(string) else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: string) ?? ISO8601DateFormatter().date(from: string)
+    }
+
+    private static func normalizedThreadID(_ rawID: String) -> String {
+        rawID.hasPrefix("t3-") ? rawID : "t3-\(rawID)"
+    }
+
     // MARK: - Read-Only SQLite Threads & Runs Inspection
 
+    private enum SQLiteReadResult {
+        case records([T3ActiveThreadRecord])
+        case unavailable(String)
+    }
+
     public func readActiveThreads() -> [T3ActiveThreadRecord] {
+        switch queryActiveThreads() {
+        case .records(let records):
+            return records
+        case .unavailable:
+            return []
+        }
+    }
+
+    private func queryActiveThreads() -> SQLiteReadResult {
         let sqliteURL = baseDirectory.appendingPathComponent("userdata/statev2.sqlite")
-        guard FileManager.default.fileExists(atPath: sqliteURL.path) else { return [] }
+        guard FileManager.default.fileExists(atPath: sqliteURL.path) else {
+            return .unavailable("SQLite state unavailable")
+        }
 
         var db: OpaquePointer?
         let openFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI
@@ -152,7 +212,7 @@ public final class T3CodeDetector: Sendable {
         let status = sqlite3_open_v2(uri, &db, openFlags, nil)
         guard status == SQLITE_OK, let validDB = db else {
             if let db = db { sqlite3_close(db) }
-            return []
+            return .unavailable("SQLite open failed")
         }
         defer { sqlite3_close(validDB) }
 
@@ -182,27 +242,40 @@ public final class T3CodeDetector: Sendable {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(validDB, query, -1, &statement, nil) == SQLITE_OK,
               let stmt = statement else {
-            return []
+            return .unavailable("SQLite query prepare failed")
         }
         defer { sqlite3_finalize(stmt) }
 
         var records: [T3ActiveThreadRecord] = []
-        let isoFormatter = ISO8601DateFormatter()
-        isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let threadID = String(cString: sqlite3_column_text(stmt, 0))
-            let projectID = String(cString: sqlite3_column_text(stmt, 1))
-            let title = String(cString: sqlite3_column_text(stmt, 2))
-            let provider = String(cString: sqlite3_column_text(stmt, 3))
-            let projectTitle = sqlite3_column_text(stmt, 4).map { String(cString: $0) }
-            let workspaceRoot = sqlite3_column_text(stmt, 5).map { String(cString: $0) }
-            let runStatus = sqlite3_column_text(stmt, 6).map { String(cString: $0) }
-            let pendingCount = Int(sqlite3_column_int(stmt, 7))
-            let updatedAtString = sqlite3_column_text(stmt, 8).map { String(cString: $0) }
-            let updatedAt = updatedAtString.flatMap {
-                isoFormatter.date(from: $0) ?? ISO8601DateFormatter().date(from: $0)
+        while true {
+            let stepResult = sqlite3_step(stmt)
+            if stepResult == SQLITE_DONE {
+                break
             }
+            guard stepResult == SQLITE_ROW else {
+                return .unavailable("SQLite query failed")
+            }
+
+            // Filter by positive work/attention evidence before decoding project, title, or timestamps
+            let runStatus = Self.nonEmpty(Self.columnText(stmt, index: 6))
+            let pendingCount = max(0, Int(sqlite3_column_int(stmt, 7)))
+            guard Self.positiveRunState(
+                runStatus: runStatus,
+                pendingRequestsCount: pendingCount
+            ) != nil else {
+                continue
+            }
+
+            guard let threadID = Self.nonEmpty(Self.columnText(stmt, index: 0)) else {
+                continue
+            }
+            let projectID = Self.columnText(stmt, index: 1) ?? ""
+            let title = Self.columnText(stmt, index: 2) ?? ""
+            let provider = Self.columnText(stmt, index: 3) ?? ""
+            let projectTitle = Self.nonEmpty(Self.columnText(stmt, index: 4))
+            let workspaceRoot = Self.nonEmpty(Self.columnText(stmt, index: 5))
+            let updatedAt = Self.parseISO8601Date(Self.columnText(stmt, index: 8))
 
             records.append(
                 T3ActiveThreadRecord(
@@ -219,7 +292,7 @@ public final class T3CodeDetector: Sendable {
             )
         }
 
-        return records
+        return .records(records)
     }
 
     // MARK: - Child Process Deduplication Helper
@@ -250,10 +323,19 @@ public final class T3CodeDetector: Sendable {
         public let sessions: [AgentSessionStatus]
         /// All root PIDs owned by T3Code (server daemon + macOS wrapper apps) used to deduplicate child CLIs.
         public let rootT3PIDs: Set<pid_t>
+        public let metadataStatus: ProviderDiscoveryDiagnostics.MetadataStatus
+        public let metadataError: String?
 
-        public init(sessions: [AgentSessionStatus], rootT3PIDs: Set<pid_t>) {
+        public init(
+            sessions: [AgentSessionStatus],
+            rootT3PIDs: Set<pid_t>,
+            metadataStatus: ProviderDiscoveryDiagnostics.MetadataStatus = .available,
+            metadataError: String? = nil
+        ) {
             self.sessions = sessions
             self.rootT3PIDs = rootT3PIDs
+            self.metadataStatus = metadataStatus
+            self.metadataError = metadataError
         }
     }
 
@@ -290,53 +372,79 @@ public final class T3CodeDetector: Sendable {
             return DetectionResult(sessions: [], rootT3PIDs: [])
         }
 
-        let primaryPID = activeRuntime?.pid ?? rootPIDs.first
-
         // 2. Try querying loopback /api/orchestration/shell if runtime origin is valid
+        var shellFailureReason: String?
         if let runtime = activeRuntime,
-           let origin = runtime.origin,
-           let shellURL = URL(string: origin)?.appendingPathComponent("api/orchestration/shell"),
-           let shellSessions = await fetchOrchestrationSessions(from: shellURL, daemonPID: runtime.pid) {
-            if !shellSessions.isEmpty {
-                return DetectionResult(sessions: shellSessions, rootT3PIDs: rootPIDs)
+           let origin = Self.nonEmpty(runtime.origin),
+           let shellURL = URL(string: origin)?.appendingPathComponent("api/orchestration/shell") {
+            switch await fetchOrchestrationSessions(from: shellURL) {
+            case .sessions(let shellSessions):
+                // Treat a successful response (including explicit empty threads: []) as authoritative
+                return DetectionResult(
+                    sessions: shellSessions,
+                    rootT3PIDs: rootPIDs,
+                    metadataStatus: .available,
+                    metadataError: nil
+                )
+            case .unavailable(let reason):
+                shellFailureReason = reason
             }
         }
 
-        // 2b. Fallback to SQLite statev2 database
-        let sqliteThreads = readActiveThreads()
-        if !sqliteThreads.isEmpty {
+        // 2b. Fallback to read-only SQLite statev2 database when shell is unavailable
+        switch queryActiveThreads() {
+        case .records(let sqliteThreads):
             var sessions: [AgentSessionStatus] = []
             for thread in sqliteThreads {
-                let projectName = thread.projectTitle
-                    ?? thread.workspaceRoot.map { URL(fileURLWithPath: $0).lastPathComponent }
-                    ?? thread.title
-                let threadID = thread.threadID.hasPrefix("t3-") ? thread.threadID : "t3-\(thread.threadID)"
+                guard let activeState = thread.activeState else { continue }
+                let workspacePath = Self.nonEmpty(thread.workspaceRoot)
+                let projectName = Self.nonEmpty(thread.projectTitle)
+                    ?? workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent }
+                    ?? Self.nonEmpty(thread.title)
+                    ?? "T3Code Workspace"
                 sessions.append(
                     AgentSessionStatus(
-                        id: threadID,
+                        id: Self.normalizedThreadID(thread.threadID),
                         provider: .t3Code,
                         surface: .gui,
-                        pid: primaryPID,
+                        pid: nil,
                         parentT3PID: nil,
                         projectName: projectName,
-                        workspacePath: thread.workspaceRoot,
+                        workspacePath: workspacePath,
                         gitBranch: nil,
                         modelName: nil,
-                        state: thread.state,
+                        state: activeState,
                         tokenUsage: nil,
                         lastUpdated: thread.updatedAt ?? Date()
                     )
                 )
             }
-            return DetectionResult(sessions: sessions, rootT3PIDs: rootPIDs)
+            return DetectionResult(
+                sessions: sessions,
+                rootT3PIDs: rootPIDs,
+                metadataStatus: .available,
+                metadataError: nil
+            )
+        case .unavailable(let sqliteReason):
+            // 3. Live T3 roots exist but metadata sources failed/missing: preserve roots and report unavailable
+            let combinedReason: String
+            if let shellFailureReason {
+                combinedReason = "\(shellFailureReason); \(sqliteReason)"
+            } else {
+                combinedReason = sqliteReason
+            }
+            return DetectionResult(
+                sessions: [],
+                rootT3PIDs: rootPIDs,
+                metadataStatus: .unavailable,
+                metadataError: combinedReason
+            )
         }
+    }
 
-        // 3. Fallback: Parse ~/.t3/userdata/logs/server.trace.ndjson or process CWD
-        let fallbackSession = buildFallbackSession(
-            primaryPID: primaryPID,
-            processTable: processTable
-        )
-        return DetectionResult(sessions: [fallbackSession], rootT3PIDs: rootPIDs)
+    private enum ShellFetchResult {
+        case sessions([AgentSessionStatus])
+        case unavailable(String)
     }
 
     private struct OrchestrationShellResponse: Decodable, Sendable {
@@ -357,117 +465,81 @@ public final class T3CodeDetector: Sendable {
         let model: String?
         let status: String?
         let runStatus: String?
+        let pendingRequestsCount: Int?
         let updatedAt: String?
     }
 
-    private struct TraceSpanLine: Decodable, Sendable {
-        let timestamp: String?
-        let name: String?
-        let message: String?
-        let threadId: String?
-        let model: String?
-    }
+    private static let inactiveShellStatuses: Set<String> = [
+        "settled", "snoozed", "archived", "deleted", "completed"
+    ]
 
-    private func fetchOrchestrationSessions(from url: URL, daemonPID: pid_t) async -> [AgentSessionStatus]? {
+    private func fetchOrchestrationSessions(from url: URL) async -> ShellFetchResult {
         do {
             let (data, response) = try await urlSession.data(from: url)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return nil
+            guard let http = response as? HTTPURLResponse else {
+                return .unavailable("Shell response invalid")
+            }
+            guard (200...299).contains(http.statusCode) else {
+                return .unavailable("Shell HTTP \(http.statusCode)")
             }
             let shell = try JSONDecoder().decode(OrchestrationShellResponse.self, from: data)
+            // Missing `threads` key (or null) is malformed; explicit `threads: []` is authoritative empty
+            guard let threads = shell.threads else {
+                return .unavailable("Shell payload missing threads")
+            }
             let projectsByID = Dictionary(
-                uniqueKeysWithValues: (shell.projects ?? []).map { ($0.id, $0) }
+                (shell.projects ?? []).map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
             )
 
             var results: [AgentSessionStatus] = []
-            let isoFormatter = ISO8601DateFormatter()
 
-            for thread in shell.threads ?? [] {
-                let status = thread.status ?? "active"
-                if status == "settled" || status == "snoozed" { continue }
+            for thread in threads {
+                guard let rawID = Self.nonEmpty(thread.id) else { continue }
 
-                let project = thread.projectId.flatMap { projectsByID[$0] }
-                let workspacePath = project?.workspaceRoot
-                let projectName = workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent }
-                    ?? project?.title
-                    ?? thread.title
-                    ?? "T3Code Workspace"
-
-                let runState: AgentRunState
-                switch thread.runStatus {
-                case "running":
-                    runState = .working
-                case "needs-attention":
-                    runState = .awaitingApproval
-                default:
-                    runState = .idle
+                if let status = Self.nonEmpty(thread.status)?.lowercased(),
+                   Self.inactiveShellStatuses.contains(status) {
+                    continue
                 }
 
-                let updatedDate = thread.updatedAt.flatMap { isoFormatter.date(from: $0) } ?? Date()
+                guard let runState = Self.positiveRunState(
+                    runStatus: thread.runStatus,
+                    pendingRequestsCount: max(0, thread.pendingRequestsCount ?? 0)
+                ) else {
+                    continue
+                }
+
+                let project = thread.projectId.flatMap { projectsByID[$0] }
+                let workspacePath = Self.nonEmpty(project?.workspaceRoot)
+                let projectName = workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent }
+                    ?? Self.nonEmpty(project?.title)
+                    ?? Self.nonEmpty(thread.title)
+                    ?? "T3Code Workspace"
+
+                let updatedDate = Self.parseISO8601Date(thread.updatedAt) ?? Date()
 
                 results.append(
                     AgentSessionStatus(
-                        id: "t3-\(thread.id)",
+                        id: Self.normalizedThreadID(rawID),
                         provider: .t3Code,
                         surface: .gui,
-                        pid: daemonPID,
+                        pid: nil,
                         parentT3PID: nil,
                         projectName: projectName,
                         workspacePath: workspacePath,
                         gitBranch: nil,
-                        modelName: thread.model,
+                        modelName: Self.nonEmpty(thread.model),
                         state: runState,
                         tokenUsage: nil,
                         lastUpdated: updatedDate
                     )
                 )
             }
-            return results
+            return .sessions(results)
+        } catch is DecodingError {
+            return .unavailable("Shell payload malformed")
         } catch {
-            return nil
+            return .unavailable("Shell unavailable")
         }
-    }
-
-    private func buildFallbackSession(
-        primaryPID: pid_t?,
-        processTable: [pid_t: MonitoredProcess]
-    ) -> AgentSessionStatus {
-        let traceURL = baseDirectory.appendingPathComponent("userdata/logs/server.trace.ndjson")
-        var state: AgentRunState = .idle
-        var detectedModel: String?
-        var lastUpdated = Date()
-
-        if let snapshot = reader.readSnapshot(at: traceURL) {
-            lastUpdated = snapshot.modifiedAt
-            let decoder = JSONDecoder()
-            if let lastLine = snapshot.tailLines.last,
-               let trace = try? decoder.decode(TraceSpanLine.self, from: lastLine) {
-                let combined = ((trace.name ?? "") + " " + (trace.message ?? "")).lowercased()
-                if combined.contains("waiting for approval") || combined.contains("needs-attention") {
-                    state = .awaitingApproval
-                } else if combined.contains("starting provider turn") || combined.contains("streaming") {
-                    state = .working
-                }
-                detectedModel = trace.model
-            }
-        }
-
-        let cwd = primaryPID.flatMap { processTable[$0]?.cwd }
-        let projectName = cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "T3Code"
-
-        return AgentSessionStatus(
-            id: "t3-daemon-\(primaryPID ?? 0)",
-            provider: .t3Code,
-            surface: .gui,
-            pid: primaryPID,
-            parentT3PID: nil,
-            projectName: projectName,
-            workspacePath: cwd,
-            gitBranch: nil,
-            modelName: detectedModel,
-            state: state,
-            tokenUsage: nil,
-            lastUpdated: lastUpdated
-        )
     }
 }

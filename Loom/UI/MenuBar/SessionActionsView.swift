@@ -292,9 +292,10 @@ public struct SessionActionsView: View {
                     }
                     .disabled(session.projectPath == nil && session.projectName == nil)
 
-                    if let sid = session.providerSessionID, !sid.isEmpty {
+                    if let sid = session.providerSessionID, !sid.isEmpty,
+                       !hideProjectPaths || !LoomSettings.containsPath(sid) {
                         Button {
-                            if Self.copySessionID(for: session) {
+                            if Self.copySessionID(for: session, hideProjectPaths: hideProjectPaths) {
                                 flashFeedback("Copied Session ID")
                             }
                         } label: {
@@ -401,8 +402,8 @@ public struct SessionActionsView: View {
         return NSPasteboard.general.setString(text, forType: .string)
     }
 
-    public static func copySessionID(for session: AgentSession) -> Bool {
-        guard let sid = session.providerSessionID ?? (!session.id.isEmpty ? session.id : nil) else {
+    public static func copySessionID(for session: AgentSession, hideProjectPaths: Bool = false) -> Bool {
+        guard let sid = LoomSettings.safeSessionID(for: session, hidePaths: hideProjectPaths) else {
             return false
         }
         NSPasteboard.general.clearContents()
@@ -410,33 +411,7 @@ public struct SessionActionsView: View {
     }
 
     public static func copySessionMetadata(for session: AgentSession, hideProjectPaths: Bool = false) -> Bool {
-        var lines: [String] = []
-        lines.append("Provider: \(session.provider.displayName)")
-        if hideProjectPaths {
-            if let name = session.projectName, !name.isEmpty {
-                lines.append("Project: \(name)")
-            }
-        } else {
-            if let path = session.formattedProjectPath ?? session.projectPath?.path {
-                lines.append("Repository: \(path)")
-            } else if let name = session.projectName, !name.isEmpty {
-                lines.append("Project: \(name)")
-            }
-        }
-        if let branch = session.branch, !branch.isEmpty {
-            lines.append("Branch: \(branch)")
-        }
-        lines.append("State: \(session.state.displayName)")
-        if let pid = session.pid {
-            lines.append("PID: \(pid)")
-        }
-        if let host = session.hostApp {
-            lines.append("Host: \(host.displayName)")
-        }
-        if let sid = session.providerSessionID, !sid.isEmpty {
-            lines.append("Session ID: \(sid)")
-        }
-        let text = lines.joined(separator: "\n")
+        let text = LoomSettings.safeCopiedMetadata(for: session, hideProjectPaths: hideProjectPaths)
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.setString(text, forType: .string)
     }
@@ -508,9 +483,10 @@ public struct SessionActionsContextMenu: View {
         }
         .disabled(session.projectPath == nil && session.projectName == nil)
 
-        if let sid = session.providerSessionID, !sid.isEmpty {
+        if let sid = session.providerSessionID, !sid.isEmpty,
+           !hideProjectPaths || !LoomSettings.containsPath(sid) {
             Button {
-                _ = SessionActionsView.copySessionID(for: session)
+                _ = SessionActionsView.copySessionID(for: session, hideProjectPaths: hideProjectPaths)
             } label: {
                 Label("Copy Session ID", systemImage: "tag")
             }

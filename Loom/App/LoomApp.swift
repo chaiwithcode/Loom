@@ -177,6 +177,9 @@ struct LoomApp: App {
 
         let coordinator = NotificationCoordinator.shared
         coordinator.configure(settings: initialSettings, store: initialStore)
+        coordinator.onDeepLink = { payload in
+            DockController.shared.handleNotificationDeepLink(payload)
+        }
         coordinator.setupCategories()
         UNUserNotificationCenter.current().delegate = coordinator
     }

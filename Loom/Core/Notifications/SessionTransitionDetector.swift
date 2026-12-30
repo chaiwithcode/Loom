@@ -69,26 +69,28 @@ public final class SessionTransitionDetector: @unchecked Sendable {
             }
         }
 
+        let compromisedProviders = failedProviders.union(cancelledProviders)
+
         // Count only intervals bounded by two Working observations. Gaps caused by
         // failed/cancelled scans or long suspensions are not counted, nor is the final
         // unobserved interval. Ten minutes permits the longest supported refresh cadence.
         for (id, session) in dedupedCurrent {
-            if !failedProviders.contains(session.provider), !cancelledProviders.contains(session.provider),
+            if !compromisedProviders.contains(session.provider),
                session.state == .working, knownSessions[id]?.state == .working,
                let prior = lastObservations[id], observedAt > prior,
                observedAt.timeIntervalSince(prior) <= 600 {
                 workingDurations[id, default: 0] += observedAt.timeIntervalSince(prior)
             }
-            lastObservations[id] = failedProviders.contains(session.provider) || cancelledProviders.contains(session.provider)
+            lastObservations[id] = compromisedProviders.contains(session.provider)
                 ? nil : observedAt
         }
         for id in lastObservations.keys where dedupedCurrent[id] == nil {
             lastObservations.removeValue(forKey: id)
         }
 
-        // On very first global scan, seed initial sessions without firing any notifications
+        // On very first global scan, seed initial sessions from non-compromised providers without firing any notifications
         if !hasSeeded {
-            for (id, session) in dedupedCurrent {
+            for (id, session) in dedupedCurrent where !compromisedProviders.contains(session.provider) {
                 knownSessions[id] = session
                 seededProviders.insert(session.provider)
             }
@@ -100,6 +102,11 @@ public final class SessionTransitionDetector: @unchecked Sendable {
 
         // 1. Evaluate observed sessions against previously known states
         for (id, session) in dedupedCurrent {
+            // Do not treat observations from failed/cancelled providers as lifecycle transitions
+            if compromisedProviders.contains(session.provider) {
+                continue
+            }
+
             // If this provider was never seeded before, seed it now without firing
             if !seededProviders.contains(session.provider) {
                 knownSessions[id] = session
@@ -128,10 +135,7 @@ public final class SessionTransitionDetector: @unchecked Sendable {
                     }
                 case .finished:
                     // Exclude finished transitions caused by provider discovery failure or cancellation
-                    let isProviderCompromised = failedProviders.contains(session.provider) ||
-                        cancelledProviders.contains(session.provider) ||
-                        isProviderFailureEvidence(session: session)
-                    if !isProviderCompromised && fromState != .unknown {
+                    if !isProviderFailureEvidence(session: session) && fromState != .unknown {
                         events.append(.sessionStateTransition(
                             session: session,
                             fromState: fromState,
@@ -153,8 +157,8 @@ public final class SessionTransitionDetector: @unchecked Sendable {
             knownSessions[id] = session
         }
 
-        // Mark all providers present in the scan as seeded
-        for session in dedupedCurrent.values {
+        // Mark all non-compromised providers present in the scan as seeded
+        for session in dedupedCurrent.values where !compromisedProviders.contains(session.provider) {
             seededProviders.insert(session.provider)
         }
 
@@ -162,10 +166,9 @@ public final class SessionTransitionDetector: @unchecked Sendable {
         for (id, previous) in knownSessions {
             if dedupedCurrent[id] == nil {
                 let provider = previous.provider
-                let isProviderCompromised = failedProviders.contains(provider) || cancelledProviders.contains(provider)
 
                 // If the provider failed or cancelled discovery, do NOT assume departed sessions finished!
-                if isProviderCompromised {
+                if compromisedProviders.contains(provider) {
                     continue
                 }
 
