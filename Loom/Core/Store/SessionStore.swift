@@ -321,6 +321,7 @@ public final class SessionStore {
     private var needsSubsequentLivenessRefresh: Bool = false
     private var needsSubsequentQuotaRefresh: Bool = false
     internal var lastPublishedWidgetSnapshot: LoomWidgetSnapshot? = nil
+    internal var lastPublishedWidgetSnapshotURL: URL? = nil
 
     @ObservationIgnored
     nonisolated(unsafe) private var wakeObserver: (any NSObjectProtocol)?

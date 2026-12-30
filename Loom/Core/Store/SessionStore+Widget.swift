@@ -249,12 +249,18 @@ extension SessionStore {
     @discardableResult
     public func publishWidgetSnapshot(to appGroup: SharedAppGroup = .shared) -> Bool {
         let snapshot = LoomWidgetSnapshot.make(from: self)
-        if let previous = lastPublishedWidgetSnapshot, previous.hasSameContent(as: snapshot) {
+        let targetURL = appGroup.snapshotFileURL
+        if let previous = lastPublishedWidgetSnapshot,
+           let targetURL,
+           lastPublishedWidgetSnapshotURL == targetURL,
+           FileManager.default.fileExists(atPath: targetURL.path),
+           previous.hasSameContent(as: snapshot) {
             return true
         }
         let success = appGroup.writeSnapshot(snapshot)
         if success {
             lastPublishedWidgetSnapshot = snapshot
+            lastPublishedWidgetSnapshotURL = targetURL
         }
         #if canImport(WidgetKit)
         if Bundle.main.bundleIdentifier == "com.chaiwithcode.loom" {
