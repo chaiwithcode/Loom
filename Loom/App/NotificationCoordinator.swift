@@ -329,6 +329,9 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
         content.body = body
         content.sound = .default
         content.categoryIdentifier = Self.categoryIdentifier
+        content.threadIdentifier = (eventType == "sessionStateTransition" && (subtitle == "Waiting" || subtitle == "Failed"))
+            ? "com.loom.attention"
+            : "com.loom.\(providerID?.rawValue ?? "general")"
         var userInfo: [String: String] = [
             NotificationPayloadKey.targetTab: targetTab,
             NotificationPayloadKey.eventType: eventType

@@ -25,6 +25,7 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
     public var diagnostics: ProviderDiscoveryDiagnostics?
     public var isEnabled: Bool
     public var waitingObservedSince: [String: Date]
+    public var quotaCapability: ProviderQuotaCapability?
 
     public init(
         providerID: ProviderID,
@@ -37,7 +38,8 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
         isRefreshing: Bool = false,
         diagnostics: ProviderDiscoveryDiagnostics? = nil,
         isEnabled: Bool = true,
-        waitingObservedSince: [String: Date] = [:]
+        waitingObservedSince: [String: Date] = [:],
+        quotaCapability: ProviderQuotaCapability? = nil
     ) {
         self.providerID = providerID
         self.displayName = displayName
@@ -50,6 +52,7 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
         self.diagnostics = diagnostics
         self.isEnabled = isEnabled
         self.waitingObservedSince = waitingObservedSince
+        self.quotaCapability = quotaCapability
     }
 
     public func waitingSince(for sessionID: String) -> Date? {
@@ -68,16 +71,25 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
         return next
     }
 
-    public var hasWarning: Bool {
+    public var hasDiscoveryWarning: Bool {
         guard isEnabled else { return false }
         let metadataUnavailable = diagnostics?.metadataStatus == .unavailable
-        if providerID == .antigravity && usage == nil && Self.isAntigravityNotRunningMessage(usageErrorMessage) {
-            return errorMessage != nil || !availability.isAvailable || metadataUnavailable
+        return errorMessage != nil || !availability.isAvailable || metadataUnavailable
+    }
+
+    public var hasWarning: Bool {
+        guard isEnabled else { return false }
+        if hasDiscoveryWarning { return true }
+        // Expected quota limitations (e.g. desktop closed, CLI opt-in off, unsupported CLI)
+        // must not trigger a misleading orange provider-health warning.
+        if let quotaCapability, quotaCapability.isExpectedLimitation,
+           usageErrorMessage == nil || Self.isAntigravityNotRunningMessage(usageErrorMessage) || usageErrorMessage == AntigravityUsageError.desktopLoopbackAuthUnavailable.errorDescription {
+            return (usage?.isStale ?? false) || usage?.errorMessage != nil
         }
-        return errorMessage != nil ||
-        !availability.isAvailable ||
-        metadataUnavailable ||
-        usageErrorMessage != nil ||
+        if providerID == .antigravity && usage == nil && Self.isAntigravityNotRunningMessage(usageErrorMessage) {
+            return false
+        }
+        return usageErrorMessage != nil ||
         (usage?.isStale ?? false) ||
         usage?.errorMessage != nil
     }
@@ -253,6 +265,7 @@ private struct ProviderQuotaResult: Sendable {
     let availability: ProviderAvailability
     let usage: ProviderUsageSnapshot?
     let usageError: String?
+    let quotaCapability: ProviderQuotaCapability?
     var isCancelled: Bool = false
 }
 
@@ -481,6 +494,42 @@ public final class SessionStore {
             }
         } else {
             publishWidgetSnapshot()
+        }
+    }
+
+    /// Cancels in-flight CLI quota work and drops CLI-sourced observations immediately when opted out,
+    /// or triggers a quota refresh when newly opted in.
+    public func handleAntigravityCLIQuotaOptInChanged(enabled: Bool) {
+        let provider = registeredProviders.first(where: { $0.id == .antigravity })
+        if !enabled {
+            providerGenerations[.antigravity, default: 0] += 1
+            activeProviderQuotaTasks[.antigravity]?.cancel()
+            activeProviderQuotaTasks[.antigravity] = nil
+
+            if let index = providerSnapshots.firstIndex(where: { $0.providerID == .antigravity }) {
+                if providerSnapshots[index].usage?.source == .cli {
+                    providerSnapshots[index].usage = nil
+                    providerSnapshots[index].usageErrorMessage = nil
+                    providerSnapshots[index].quotaCapability = .cliOptInRequired
+                } else if providerSnapshots[index].quotaCapability != .available(source: .desktop) {
+                    providerSnapshots[index].quotaCapability = .cliOptInRequired
+                    providerSnapshots[index].usageErrorMessage = nil
+                }
+            }
+            publishWidgetSnapshot()
+            if let provider {
+                Task {
+                    await provider.cancelOptInQuota()
+                }
+            }
+        } else {
+            if activeQuotaTask != nil || activeRefreshTask != nil {
+                needsSubsequentQuotaRefresh = true
+            } else {
+                Task { @MainActor [weak self] in
+                    await self?.refreshQuota()
+                }
+            }
         }
     }
 
@@ -820,6 +869,7 @@ public final class SessionStore {
                             availability: .unavailable(reason: "Cancelled"),
                             usage: nil,
                             usageError: nil,
+                            quotaCapability: nil,
                             isCancelled: true
                         )
                     }
@@ -831,6 +881,7 @@ public final class SessionStore {
                             availability: avail,
                             usage: nil,
                             usageError: nil,
+                            quotaCapability: nil,
                             isCancelled: true
                         )
                     }
@@ -841,18 +892,21 @@ public final class SessionStore {
                             availability: avail,
                             usage: nil,
                             usageError: "Provider is unavailable",
+                            quotaCapability: .unavailable(reason: "Provider is unavailable"),
                             isCancelled: false
                         )
                     }
 
                     do {
                         let usage = try await provider.fetchUsage()
+                        let cap = await provider.quotaCapability()
                         guard !Task.isCancelled else {
                             return ProviderQuotaResult(
                                 providerID: id,
                                 availability: avail,
                                 usage: nil,
                                 usageError: nil,
+                                quotaCapability: cap,
                                 isCancelled: true
                             )
                         }
@@ -861,6 +915,7 @@ public final class SessionStore {
                             availability: avail,
                             usage: usage,
                             usageError: nil,
+                            quotaCapability: cap,
                             isCancelled: false
                         )
                     } catch {
@@ -870,14 +925,17 @@ public final class SessionStore {
                                 availability: avail,
                                 usage: nil,
                                 usageError: nil,
+                                quotaCapability: nil,
                                 isCancelled: true
                             )
                         }
+                        let cap = await provider.quotaCapability()
                         return ProviderQuotaResult(
                             providerID: id,
                             availability: avail,
                             usage: nil,
                             usageError: error.localizedDescription,
+                            quotaCapability: cap,
                             isCancelled: false
                         )
                     }
@@ -1023,6 +1081,7 @@ public final class SessionStore {
         } else if let newUsage = result.usage {
             snapshot.usage = newUsage.withObservedPacing(comparedTo: snapshot.usage)
             snapshot.usageErrorMessage = nil
+            snapshot.quotaCapability = result.quotaCapability ?? newUsage.source.map { .available(source: $0) }
 
             if !fixture.isDemo {
                 let events = quotaEvaluator.evaluate(snapshot: newUsage)
@@ -1031,12 +1090,14 @@ public final class SessionStore {
                 }
             }
         } else if let prevUsage = snapshot.usage {
-            let reason = result.usageError ?? "Usage data unavailable"
+            let reason = result.usageError ?? result.quotaCapability?.displayName ?? "Usage data unavailable"
             snapshot.usage = prevUsage.markedStale(error: reason)
             snapshot.usageErrorMessage = result.usageError
-        } else if let err = result.usageError {
+            snapshot.quotaCapability = .stale(reason: reason, source: prevUsage.source)
+        } else {
             snapshot.usage = nil
-            snapshot.usageErrorMessage = err
+            snapshot.usageErrorMessage = result.usageError
+            snapshot.quotaCapability = result.quotaCapability
         }
 
         providerSnapshots[index] = snapshot

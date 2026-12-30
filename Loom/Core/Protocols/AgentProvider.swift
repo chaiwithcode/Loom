@@ -15,6 +15,8 @@ public protocol AgentProvider: Sendable {
     func discoverSessions() async throws -> [AgentSession]
     func fetchUsage() async throws -> ProviderUsageSnapshot?
     func lastDiagnostics() async -> ProviderDiscoveryDiagnostics?
+    func quotaCapability() async -> ProviderQuotaCapability?
+    func cancelOptInQuota() async
 }
 
 extension AgentProvider {
@@ -25,4 +27,10 @@ extension AgentProvider {
     public func lastDiagnostics() async -> ProviderDiscoveryDiagnostics? {
         return nil
     }
+
+    public func quotaCapability() async -> ProviderQuotaCapability? {
+        return nil
+    }
+
+    public func cancelOptInQuota() async {}
 }

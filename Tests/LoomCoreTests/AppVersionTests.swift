@@ -46,9 +46,9 @@ final class AppVersionTests: XCTestCase {
         XCTAssertEqual(version.marketingVersion, AppVersion.fallbackMarketingVersion)
         XCTAssertEqual(version.buildVersion, "dev")
         XCTAssertTrue(version.isDevelopmentBuild)
-        XCTAssertEqual(version.menuBarString, "v2.4.1-dev")
-        XCTAssertEqual(version.aboutString, "Version 2.4.1 (Dev)")
-        XCTAssertEqual(version.menuBarAccessibilityLabel, "Loom, version 2.4.1 development")
+        XCTAssertEqual(version.menuBarString, "v2.5.0-dev")
+        XCTAssertEqual(version.aboutString, "Version 2.5.0 (Dev)")
+        XCTAssertEqual(version.menuBarAccessibilityLabel, "Loom, version 2.5.0 development")
     }
 
     func testResolveFromEmptyInfoDictionaryGracefulFallback() {
@@ -57,8 +57,8 @@ final class AppVersionTests: XCTestCase {
         XCTAssertEqual(version.marketingVersion, AppVersion.fallbackMarketingVersion)
         XCTAssertEqual(version.buildVersion, "dev")
         XCTAssertTrue(version.isDevelopmentBuild)
-        XCTAssertEqual(version.menuBarString, "v2.4.1-dev")
-        XCTAssertEqual(version.aboutString, "Version 2.4.1 (Dev)")
+        XCTAssertEqual(version.menuBarString, "v2.5.0-dev")
+        XCTAssertEqual(version.aboutString, "Version 2.5.0 (Dev)")
     }
 
     func testResolveWithWhitespaceTrimming() {

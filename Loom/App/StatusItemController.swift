@@ -156,8 +156,13 @@ public final class StatusItemController {
 // MARK: - Menu Bar Status Label (SwiftUI Component for MenuBarExtra)
 
 public struct MenuBarStatusLabel: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: SessionStore
     var settings: LoomSettings?
+    @State private var attentionTracker = MenuBarAttentionTracker()
+    @State private var pulseOpacity: Double = 1.0
+    @State private var pulseTask: Task<Void, Never>?
 
     public init(store: SessionStore, settings: LoomSettings? = nil) {
         self.store = store
@@ -168,61 +173,201 @@ public struct MenuBarStatusLabel: View {
         settings?.menuBarStatusMode ?? .iconOnly
     }
 
+    private var highlightEnabled: Bool {
+        settings?.highlightMenuBarIconOnAttention ?? true
+    }
+
+    private var showAttentionCount: Bool {
+        settings?.showMenuBarAttentionCount ?? true
+    }
+
+    private var animateAttention: Bool {
+        (settings?.animateMenuBarAttention ?? true) && !reduceMotion
+    }
+
     public var body: some View {
         let currentMode = mode
         let status = MenuBarStatusEvaluator.evaluate(mode: currentMode, snapshots: store.providerSnapshots)
+        let attention = MenuBarAttentionState.evaluate(snapshots: store.providerSnapshots)
+        let hasInitialLiveness = store.lastLivenessRefreshedAt != nil
+            || store.providerSnapshots.contains(where: { $0.isEnabled && $0.availability != .unknown })
+        let attentionKey = "\(hasInitialLiveness):\(attention.severity.rawValue):\(attention.waitingCount):\(attention.failedCount):\(attention.allAttentionKeys.sorted().joined(separator: ","))"
 
         HStack(spacing: 4) {
-            Image(nsImage: LoomIcon.menuBarImage)
-                .renderingMode(.template)
+            statusIcon(for: attention)
+                .opacity(pulseOpacity)
 
             if currentMode == .needsAttentionCount {
-                needsAttentionBadge(for: status)
+                if showAttentionCount {
+                    attentionBadges(for: attention)
+                } else if attention.hasAttention {
+                    severityDot(for: attention.severity)
+                }
             } else {
                 if let text = status.text {
                     Text(text)
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
-                } else if status.hasAttention {
-                    Text("\(status.attentionCount)")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundStyle(.orange)
+                        .monospacedDigit()
                 }
-
-                if status.hasAttention {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 5, height: 5)
+                if attention.hasAttention {
+                    if showAttentionCount {
+                        attentionBadges(for: attention)
+                    } else {
+                        severityDot(for: attention.severity)
+                    }
                 }
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(MenuBarStatusEvaluator.accessibilityDescription(for: status, mode: currentMode))
-    }
-
-    private func needsAttentionBadge(for status: MenuBarStatusResult) -> some View {
-        ZStack(alignment: .leading) {
-            needsAttentionBadgeContent(text: "99+")
-                .hidden()
-                .accessibilityHidden(true)
-
-            if status.hasAttention {
-                let displayText = status.attentionCount > 99 ? "99+" : "\(status.attentionCount)"
-                needsAttentionBadgeContent(text: displayText)
+        .accessibilityLabel(accessibilityLabel(status: status, attention: attention, mode: currentMode))
+        .onChange(of: attentionKey) { _, _ in
+            guard hasInitialLiveness else { return }
+            let tracked = attentionTracker.update(with: attention)
+            if tracked.isNewTransition && animateAttention {
+                triggerBriefPulse()
+            } else if !tracked.hasAttention {
+                pulseTask?.cancel()
+                pulseOpacity = 1.0
             }
         }
+        .onAppear {
+            if hasInitialLiveness {
+                _ = attentionTracker.update(with: attention)
+            }
+        }
+        .onDisappear {
+            pulseTask?.cancel()
+            pulseTask = nil
+        }
     }
 
-    private func needsAttentionBadgeContent(text: String) -> some View {
-        HStack(spacing: 4) {
-            Text(text)
+    @ViewBuilder
+    private func statusIcon(for attention: MenuBarAttentionState) -> some View {
+        let isDark = (colorScheme == .dark)
+        if highlightEnabled && attention.severity == .failed {
+            Image(nsImage: LoomIcon.coloredImage(color: LoomIcon.attentionColor(isFailed: true, isDark: isDark)))
+                .renderingMode(.original)
+        } else if highlightEnabled && attention.severity == .waiting {
+            Image(nsImage: LoomIcon.coloredImage(color: LoomIcon.attentionColor(isFailed: false, isDark: isDark)))
+                .renderingMode(.original)
+        } else {
+            Image(nsImage: LoomIcon.menuBarImage)
+                .renderingMode(.template)
+        }
+    }
+
+    @ViewBuilder
+    private func attentionBadges(for attention: MenuBarAttentionState) -> some View {
+        if attention.failedCount > 0 && attention.waitingCount > 0 {
+            HStack(spacing: 3) {
+                compactCountBadge(
+                    count: attention.failedCount,
+                    symbol: "exclamationmark",
+                    color: highlightEnabled ? .red : .primary
+                )
+                compactCountBadge(
+                    count: attention.waitingCount,
+                    symbol: nil,
+                    color: highlightEnabled ? .orange : .secondary
+                )
+            }
+        } else if attention.failedCount > 0 {
+            compactCountBadge(
+                count: attention.failedCount,
+                symbol: "exclamationmark",
+                color: highlightEnabled ? .red : .primary
+            )
+        } else if attention.waitingCount > 0 {
+            compactCountBadge(
+                count: attention.waitingCount,
+                symbol: nil,
+                color: highlightEnabled ? .orange : .primary
+            )
+        }
+    }
+
+    private func compactCountBadge(count: Int, symbol: String?, color: Color) -> some View {
+        let display = count > 99 ? "99+" : "\(count)"
+        return HStack(spacing: 2) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(color)
+                    .accessibilityHidden(true)
+            } else {
+                Circle()
+                    .fill(color)
+                    .frame(width: 5, height: 5)
+                    .accessibilityHidden(true)
+            }
+            Text(display)
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                 .monospacedDigit()
+                .foregroundStyle(color)
                 .lineLimit(1)
                 .fixedSize()
-            Circle()
-                .fill(Color.orange)
-                .frame(width: 5, height: 5)
-                .accessibilityHidden(true)
         }
+    }
+
+    private func severityDot(for severity: AttentionSeverity) -> some View {
+        let color: Color = {
+            guard highlightEnabled else { return .primary }
+            return severity == .failed ? .red : .orange
+        }()
+        return Group {
+            if severity == .failed {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(color)
+            } else {
+                Circle()
+                    .fill(color)
+                    .frame(width: 5.5, height: 5.5)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func triggerBriefPulse() {
+        pulseTask?.cancel()
+        pulseTask = Task { @MainActor in
+            for _ in 0..<2 {
+                guard !Task.isCancelled else { break }
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    pulseOpacity = 0.45
+                }
+                try? await Task.sleep(nanoseconds: 280_000_000)
+                guard !Task.isCancelled else { break }
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    pulseOpacity = 1.0
+                }
+                try? await Task.sleep(nanoseconds: 280_000_000)
+            }
+            pulseOpacity = 1.0
+        }
+    }
+
+    private func accessibilityLabel(
+        status: MenuBarStatusResult,
+        attention: MenuBarAttentionState,
+        mode: MenuBarStatusMode
+    ) -> String {
+        if attention.hasAttention {
+            var parts: [String] = ["Loom"]
+            switch mode {
+            case .activeSessionCount where status.activeCount > 0:
+                parts.append("\(status.activeCount) active \(status.activeCount == 1 ? "session" : "sessions")")
+            case .lowestQuota where status.lowestQuotaPercent != nil:
+                parts.append("lowest quota \(status.lowestQuotaPercent!)% remaining")
+            default:
+                break
+            }
+            let detail = attention.accessibilitySummary
+            if !detail.isEmpty {
+                parts.append(detail)
+            }
+            return parts.joined(separator: ", ")
+        }
+        return MenuBarStatusEvaluator.accessibilityDescription(for: status, mode: mode)
     }
 }

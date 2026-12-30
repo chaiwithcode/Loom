@@ -1010,7 +1010,7 @@ private struct AllProvidersDiagnosticsDisclosure: View {
     @State private var isExpanded = false
 
     private var hasAnyWarning: Bool {
-        snapshots.contains(where: { $0.hasWarning || $0.errorMessage != nil || $0.usageErrorMessage != nil })
+        snapshots.contains(where: \.hasWarning)
     }
 
     var body: some View {

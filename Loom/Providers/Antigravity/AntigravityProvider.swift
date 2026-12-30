@@ -17,10 +17,13 @@ public final class AntigravityProvider: AgentProvider, Sendable {
     private let gitResolver: any GitRepositoryResolving
     private let workspaceResolver: any WorkspaceResolving
     private let usageFetcher: any AntigravityUsageFetching
+    private let cliUsageFetcher: any AntigravityCLIUsageFetching
+    private let isCLIQuotaEnabled: @Sendable () -> Bool
 
     private actor DiagnosticsStorage {
         var diagnostics: ProviderDiscoveryDiagnostics?
         var availabilityOverride: ProviderAvailability?
+        var lastQuotaCapability: ProviderQuotaCapability?
         private let reconciler = SessionLifecycleReconciler()
 
         func update(_ diag: ProviderDiscoveryDiagnostics?, availability: ProviderAvailability? = nil) {
@@ -28,6 +31,14 @@ public final class AntigravityProvider: AgentProvider, Sendable {
             if let availability {
                 availabilityOverride = availability
             }
+        }
+
+        func updateQuotaCapability(_ capability: ProviderQuotaCapability?) {
+            lastQuotaCapability = capability
+        }
+
+        func getQuotaCapability() -> ProviderQuotaCapability? {
+            lastQuotaCapability
         }
 
         func get() -> ProviderDiscoveryDiagnostics? {
@@ -59,29 +70,102 @@ public final class AntigravityProvider: AgentProvider, Sendable {
         storeInspector: any AntigravityStoreInspecting = DefaultAntigravityStoreInspector(),
         gitResolver: any GitRepositoryResolving = DefaultGitRepositoryResolver(),
         workspaceResolver: (any WorkspaceResolving)? = nil,
-        usageFetcher: any AntigravityUsageFetching = DefaultAntigravityUsageFetcher()
+        usageFetcher: any AntigravityUsageFetching = DefaultAntigravityUsageFetcher(),
+        cliUsageFetcher: any AntigravityCLIUsageFetching = AntigravityCLIUsageFetcher(),
+        isCLIQuotaEnabled: (@Sendable () -> Bool)? = nil
     ) {
         self.processDiscoverer = processDiscoverer
         self.storeInspector = storeInspector
         self.gitResolver = gitResolver
         self.workspaceResolver = workspaceResolver ?? DefaultWorkspaceResolver(gitResolver: gitResolver)
         self.usageFetcher = usageFetcher
+        self.cliUsageFetcher = cliUsageFetcher
+        self.isCLIQuotaEnabled = isCLIQuotaEnabled ?? {
+            UserDefaults.standard.bool(forKey: LoomSettings.allowAntigravityCLIQuotaKey)
+        }
     }
 
     public func availability() async -> ProviderAvailability {
         await storage.getAvailability()
     }
 
-    public func fetchUsage() async throws -> ProviderUsageSnapshot? {
-        let isGUIRunning = await processDiscoverer.isAntigravityRunning()
-        guard isGUIRunning else {
-            // When only CLI is running (or GUI app is closed), return nil gracefully to avoid spurious warning badge on Menu Bar
-            if processDiscoverer is DefaultAntigravityProcessDiscoverer {
-                return nil
-            }
-            throw AntigravityUsageError.processNotFound
+    public func quotaCapability() async -> ProviderQuotaCapability? {
+        await storage.getQuotaCapability()
+    }
+
+    public func cancelOptInQuota() async {
+        await cliUsageFetcher.cancelInFlight()
+        await cliUsageFetcher.resetCache()
+        let current = await storage.getQuotaCapability()
+        if case .available(let source) = current, source == .cli {
+            await storage.updateQuotaCapability(.cliOptInRequired)
+        } else if current != .available(source: .desktop) {
+            await storage.updateQuotaCapability(.cliOptInRequired)
         }
-        return try await usageFetcher.fetchUsage()
+    }
+
+    public func fetchUsage() async throws -> ProviderUsageSnapshot? {
+        let cliOptedIn = isCLIQuotaEnabled()
+        var cliFailureCapability: ProviderQuotaCapability? = nil
+
+        // 1. Official `agy usage --json` when opted in by the user
+        if cliOptedIn {
+            do {
+                let snapshot = try await cliUsageFetcher.fetchUsage(force: false)
+                // Re-check opt-in after await so disabling mid-flight never surfaces CLI data.
+                guard isCLIQuotaEnabled() else {
+                    await cliUsageFetcher.resetCache()
+                    throw CancellationError()
+                }
+                await storage.updateQuotaCapability(.available(source: .cli))
+                return snapshot
+            } catch let cliError as AntigravityCLIUsageError {
+                cliFailureCapability = cliError.capability
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                cliFailureCapability = .unavailable(reason: error.localizedDescription)
+            }
+        }
+
+        // 2. Existing Antigravity desktop app loopback integration
+        let isGUIRunning = await processDiscoverer.isAntigravityRunning()
+        if isGUIRunning {
+            do {
+                if let snapshot = try await usageFetcher.fetchUsage() {
+                    await storage.updateQuotaCapability(.available(source: .desktop))
+                    return snapshot
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch AntigravityUsageError.desktopLoopbackAuthUnavailable {
+                await storage.updateQuotaCapability(cliFailureCapability ?? .desktopLoopbackAuthUnavailable)
+                return nil
+            } catch AntigravityUsageError.timeout {
+                await storage.updateQuotaCapability(.timeout)
+                throw AntigravityUsageError.timeout
+            } catch AntigravityUsageError.malformedResponse {
+                await storage.updateQuotaCapability(.invalidResponse)
+                throw AntigravityUsageError.malformedResponse
+            } catch {
+                await storage.updateQuotaCapability(.unavailable(reason: error.localizedDescription))
+                throw error
+            }
+        }
+
+        // 3. Expected unavailable capability (do NOT emit spurious orange discovery warning)
+        if let cliFailureCapability {
+            await storage.updateQuotaCapability(cliFailureCapability)
+            return nil
+        }
+
+        if processDiscoverer is DefaultAntigravityProcessDiscoverer {
+            await storage.updateQuotaCapability(cliOptedIn ? .desktopAppClosed : .cliOptInRequired)
+            return nil
+        }
+
+        await storage.updateQuotaCapability(.desktopAppClosed)
+        throw AntigravityUsageError.processNotFound
     }
 
     public func lastDiagnostics() async -> ProviderDiscoveryDiagnostics? {

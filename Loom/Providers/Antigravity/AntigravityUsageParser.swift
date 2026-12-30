@@ -114,7 +114,8 @@ public enum AntigravityUsageParser {
             secondaryBucket: secondaryCandidate,
             additionalGroups: parsedGroups,
             isStale: false,
-            errorMessage: nil
+            errorMessage: nil,
+            source: .desktop
         )
     }
 

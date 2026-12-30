@@ -192,6 +192,10 @@ public final class LoomSettings {
     public nonisolated static let minimumWorkingDurationKey = "com.loom.minimumWorkingDuration"
     public nonisolated static let defaultMinimumWorkingDuration: MinimumWorkingDuration = .fiveMinutes
     public nonisolated static let menuBarStatusModeKey = "com.loom.menuBarStatusMode"
+    public nonisolated static let allowAntigravityCLIQuotaKey = "com.loom.allowAntigravityCLIQuota"
+    public nonisolated static let highlightMenuBarIconOnAttentionKey = "com.loom.highlightMenuBarIconOnAttention"
+    public nonisolated static let showMenuBarAttentionCountKey = "com.loom.showMenuBarAttentionCount"
+    public nonisolated static let animateMenuBarAttentionKey = "com.loom.animateMenuBarAttention"
 
     public nonisolated static let defaultShowInDock = false
     public nonisolated static let defaultRefreshIntervalSeconds = 60
@@ -216,6 +220,10 @@ public final class LoomSettings {
     public nonisolated static let defaultNotifySessionFinished: Bool = false
     public nonisolated static let defaultNotifySessionFailed: Bool = true
     public nonisolated static let defaultMenuBarStatusMode: MenuBarStatusMode = .iconOnly
+    public nonisolated static let defaultAllowAntigravityCLIQuota: Bool = false
+    public nonisolated static let defaultHighlightMenuBarIconOnAttention: Bool = true
+    public nonisolated static let defaultShowMenuBarAttentionCount: Bool = true
+    public nonisolated static let defaultAnimateMenuBarAttention: Bool = true
     public nonisolated static let hasDismissedGitHubStarPromptKey = "com.loom.hasDismissedGitHubStarPrompt"
     public nonisolated static let defaultHasDismissedGitHubStarPrompt: Bool = false
     public nonisolated static let hasSentGitHubStarNotificationKey = "com.loom.hasSentGitHubStarNotification"
@@ -245,6 +253,7 @@ public final class LoomSettings {
     public var onNotifySessionFailedChanged: (@MainActor (Bool) -> Void)?
     public var onMinimumWorkingDurationChanged: (@MainActor (MinimumWorkingDuration) -> Void)?
     public var onMenuBarStatusModeChanged: (@MainActor (MenuBarStatusMode) -> Void)?
+    public var onAllowAntigravityCLIQuotaChanged: (@MainActor (Bool) -> Void)?
     public var onHasDismissedGitHubStarPromptChanged: (@MainActor (Bool) -> Void)?
     public var onOrderedProviderIDsChanged: (@MainActor ([ProviderID]) -> Void)?
 
@@ -492,6 +501,33 @@ public final class LoomSettings {
         }
     }
 
+    public var allowAntigravityCLIQuota: Bool {
+        didSet {
+            defaults.set(allowAntigravityCLIQuota, forKey: Self.allowAntigravityCLIQuotaKey)
+            if allowAntigravityCLIQuota != oldValue {
+                onAllowAntigravityCLIQuotaChanged?(allowAntigravityCLIQuota)
+            }
+        }
+    }
+
+    public var highlightMenuBarIconOnAttention: Bool {
+        didSet {
+            defaults.set(highlightMenuBarIconOnAttention, forKey: Self.highlightMenuBarIconOnAttentionKey)
+        }
+    }
+
+    public var showMenuBarAttentionCount: Bool {
+        didSet {
+            defaults.set(showMenuBarAttentionCount, forKey: Self.showMenuBarAttentionCountKey)
+        }
+    }
+
+    public var animateMenuBarAttention: Bool {
+        didSet {
+            defaults.set(animateMenuBarAttention, forKey: Self.animateMenuBarAttentionKey)
+        }
+    }
+
     public var notificationPreferences: NotificationPreferences {
         get {
             NotificationPreferences(
@@ -721,6 +757,30 @@ public final class LoomSettings {
         } else {
             self.menuBarStatusMode = Self.defaultMenuBarStatusMode
         }
+
+        if let num = defaults.object(forKey: Self.allowAntigravityCLIQuotaKey) as? NSNumber {
+            self.allowAntigravityCLIQuota = num.boolValue
+        } else {
+            self.allowAntigravityCLIQuota = Self.defaultAllowAntigravityCLIQuota
+        }
+
+        if let num = defaults.object(forKey: Self.highlightMenuBarIconOnAttentionKey) as? NSNumber {
+            self.highlightMenuBarIconOnAttention = num.boolValue
+        } else {
+            self.highlightMenuBarIconOnAttention = Self.defaultHighlightMenuBarIconOnAttention
+        }
+
+        if let num = defaults.object(forKey: Self.showMenuBarAttentionCountKey) as? NSNumber {
+            self.showMenuBarAttentionCount = num.boolValue
+        } else {
+            self.showMenuBarAttentionCount = Self.defaultShowMenuBarAttentionCount
+        }
+
+        if let num = defaults.object(forKey: Self.animateMenuBarAttentionKey) as? NSNumber {
+            self.animateMenuBarAttention = num.boolValue
+        } else {
+            self.animateMenuBarAttention = Self.defaultAnimateMenuBarAttention
+        }
     }
 
     public func isProviderEnabled(_ providerID: ProviderID) -> Bool {
@@ -766,6 +826,10 @@ public final class LoomSettings {
         notifySessionFailed = Self.defaultNotifySessionFailed
         minimumWorkingDuration = Self.defaultMinimumWorkingDuration
         menuBarStatusMode = Self.defaultMenuBarStatusMode
+        allowAntigravityCLIQuota = Self.defaultAllowAntigravityCLIQuota
+        highlightMenuBarIconOnAttention = Self.defaultHighlightMenuBarIconOnAttention
+        showMenuBarAttentionCount = Self.defaultShowMenuBarAttentionCount
+        animateMenuBarAttention = Self.defaultAnimateMenuBarAttention
         hasDismissedGitHubStarPrompt = Self.defaultHasDismissedGitHubStarPrompt
         hasSentGitHubStarNotification = Self.defaultHasSentGitHubStarNotification
     }

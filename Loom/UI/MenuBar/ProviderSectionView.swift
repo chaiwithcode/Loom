@@ -206,8 +206,8 @@ public struct ProviderSectionView: View {
                     }
                 } else if snapshot.id == .claude {
                     claudeQuotaNotice
-                } else if snapshot.id == .antigravity && Self.isAppNotRunningUsageMessage(snapshot.usageErrorMessage) {
-                    antigravityQuotaNotice
+            } else if snapshot.id == .antigravity && snapshot.usage == nil && Self.isAppNotRunningUsageMessage(snapshot.usageErrorMessage) {
+                antigravityQuotaNotice
                 } else if snapshot.id == .t3Code {
                     t3CodeQuotaNotice
                 } else if let error = snapshot.usageErrorMessage, !error.isEmpty {
@@ -369,9 +369,17 @@ public struct ProviderSectionView: View {
                 DisclosureGroup(isExpanded: $isShowingAdditionalQuotas) {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(usage.additionalGroups) { group in
-                            Text(group.label)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(group.label)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                if let desc = group.description, !desc.isEmpty {
+                                    Text(desc)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                             ForEach(group.buckets) { bucket in
                                 quotaCard(bucket, usage: usage)
                             }
@@ -413,23 +421,55 @@ public struct ProviderSectionView: View {
     }
 
     private var antigravityQuotaNotice: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let capability = snapshot.quotaCapability
+        let headline: String = {
+            switch capability {
+            case .cliUnsupported: return "CLI quota not supported by installed agy"
+            case .desktopLoopbackAuthUnavailable: return "Desktop quota auth not exposed"
+            case .authenticationUnavailable: return "Antigravity CLI authentication unavailable"
+            case .accountQuotaUnavailable: return "Quota visibility unavailable for this account"
+            case .timeout: return "Antigravity CLI quota request timed out"
+            case .invalidResponse: return "Invalid Antigravity CLI quota response"
+            default: return "Open Antigravity app to view quota"
+            }
+        }()
+        let detail: String = {
+            if capability == .desktopLoopbackAuthUnavailable {
+                if settings?.allowAntigravityCLIQuota == true {
+                    return "Antigravity Desktop 2.43+ reads its loopback token privately via stdin. Loom tried agy usage --json first and does not steal desktop credentials."
+                }
+                return "Antigravity Desktop 2.43+ no longer exposes a loopback quota token in process args. Enable optional Antigravity CLI quota (agy usage --json, contacts Google servers) in Settings → Providers."
+            }
+            if settings?.allowAntigravityCLIQuota == true {
+                return "Antigravity quota is read via agy usage --json or the desktop app loopback server."
+            }
+            return "Open the Antigravity desktop app, or enable optional CLI quota (agy usage --json, contacts Google servers) in Settings → Providers."
+        }()
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
-                Text("Open Antigravity app to view quota")
+                Text(headline)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
             }
-            Text("Antigravity quota telemetry is exposed via the desktop app loopback server.")
+            Text(detail)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if ProviderAppLauncher.canLaunchApp(for: .antigravity) {
-                HStack {
-                    Spacer()
+            HStack(spacing: 8) {
+                if settings?.allowAntigravityCLIQuota == false {
+                    Button("Enable CLI Quota") {
+                        settings?.allowAntigravityCLIQuota = true
+                        onAfterLaunchApp?()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                Spacer()
+                if ProviderAppLauncher.canLaunchApp(for: .antigravity) {
                     Button {
                         ProviderAppLauncher.launchApp(for: .antigravity, onAfterLaunch: onAfterLaunchApp)
                     } label: {
@@ -439,14 +479,14 @@ public struct ProviderSectionView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                 }
-                .padding(.top, 2)
             }
+            .padding(.top, 2)
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .loomCard(cornerRadius: 10)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Open Antigravity app to view quota. Antigravity quota telemetry is exposed via the desktop app loopback server.")
+        .accessibilityLabel("\(headline). \(detail)")
     }
 
     private var t3CodeQuotaNotice: some View {
@@ -570,14 +610,28 @@ public struct ProviderSectionView: View {
 
     @ViewBuilder
     private var planBadge: some View {
-        if showsUsage, let plan = snapshot.usage?.planType, !plan.isEmpty {
-            Text(plan)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1.5)
-                .background(Color.primary.opacity(0.06), in: Capsule())
-                .help(plan)
+        if showsUsage {
+            HStack(spacing: 4) {
+                if let source = snapshot.usage?.source {
+                    let isStale = snapshot.usage?.isStale == true
+                    Text(isStale ? "Cached observation" : source.compactLabel)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .help(isStale ? "Cached observation from \(source.displayName)" : "Quota source: \(source.displayName)")
+                }
+                if let plan = snapshot.usage?.planType, !plan.isEmpty {
+                    Text(plan)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .help(plan)
+                }
+            }
         }
     }
 

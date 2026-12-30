@@ -20,6 +20,7 @@ public protocol AntigravityQuotaTransporting: Sendable {
 
 public enum AntigravityUsageError: LocalizedError, Sendable {
     case processNotFound
+    case desktopLoopbackAuthUnavailable
     case portsNotFound
     case timeout
     case responseTooLarge
@@ -30,6 +31,8 @@ public enum AntigravityUsageError: LocalizedError, Sendable {
         switch self {
         case .processNotFound:
             return "Antigravity language_server not running"
+        case .desktopLoopbackAuthUnavailable:
+            return "Antigravity Desktop does not expose a local loopback quota token"
         case .portsNotFound:
             return "No listening ports found for Antigravity"
         case .timeout:
@@ -234,12 +237,9 @@ public final class DefaultAntigravityUsageFetcher: AntigravityUsageFetching, Sen
     private func discoverProcessAndCsrf() async throws -> (pid: Int32, csrfToken: String)? {
         let output = try await executeWithTimeout(executablePath: "/bin/ps", arguments: ["aux"], timeout: 3.0)
 
+        var sawLanguageServerWithoutToken = false
         let lines = output.components(separatedBy: CharacterSet.newlines)
         for line in lines {
-            guard line.contains("--csrf_token") else {
-                continue
-            }
-
             let tokens = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
             guard tokens.count >= 2, let pid = Int32(tokens[1]) else {
                 continue
@@ -252,8 +252,16 @@ public final class DefaultAntigravityUsageFetcher: AntigravityUsageFetching, Sen
             })
             guard let cmd = commandToken else { continue }
             let basename = URL(fileURLWithPath: cmd).lastPathComponent
-            let isTargetExecutable = (basename == "language_server" || basename.hasPrefix("language_server") || basename == "agy")
+            let isLanguageServer = (basename == "language_server" || basename.hasPrefix("language_server"))
+            let isTargetExecutable = isLanguageServer || basename == "agy"
             guard isTargetExecutable else {
+                continue
+            }
+
+            if !line.contains("--csrf_token") {
+                if isLanguageServer && (line.contains("--read_host_bridge_token_from_stdin") || line.contains("antigravity")) {
+                    sawLanguageServerWithoutToken = true
+                }
                 continue
             }
 
@@ -270,6 +278,10 @@ public final class DefaultAntigravityUsageFetcher: AntigravityUsageFetching, Sen
                     return (pid, csrfValue)
                 }
             }
+        }
+
+        if sawLanguageServerWithoutToken {
+            throw AntigravityUsageError.desktopLoopbackAuthUnavailable
         }
 
         return nil

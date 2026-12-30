@@ -23,6 +23,30 @@ public enum LoomIcon {
         return image
     }
 
+    /// Non-template tinted icon for macOS MenuBarExtra status items where SwiftUI
+    /// foregroundStyle on template NSImages is ignored by NSStatusBarButton.
+    public static func coloredImage(color: NSColor, size: CGFloat = 18) -> NSImage {
+        let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            draw(in: rect, context: context, strokeColor: color.cgColor)
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    /// High-contrast amber/red colors tuned for both dark and light macOS menu bars (>= 3.8:1).
+    public static func attentionColor(isFailed: Bool, isDark: Bool) -> NSColor {
+        if isFailed {
+            return isDark
+                ? NSColor(srgbRed: 1.00, green: 0.27, blue: 0.23, alpha: 1.0)
+                : NSColor(srgbRed: 0.78, green: 0.12, blue: 0.14, alpha: 1.0)
+        }
+        return isDark
+            ? NSColor(srgbRed: 1.00, green: 0.62, blue: 0.04, alpha: 1.0)
+            : NSColor(srgbRed: 0.76, green: 0.36, blue: 0.00, alpha: 1.0)
+    }
+
     /// Matches docs/loom-icon.svg. The underpass is transparent, so the glyph
     /// follows the system's template tint on either menu-bar appearance.
     public static func draw(in rect: CGRect, context: CGContext, strokeColor: CGColor) {

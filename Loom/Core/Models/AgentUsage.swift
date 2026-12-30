@@ -101,16 +101,83 @@ public struct UsageBucket: Identifiable, Hashable, Equatable, Sendable {
     }
 }
 
+/// Source that supplied a provider quota observation.
+public enum QuotaSource: String, Codable, Hashable, Equatable, Sendable {
+    case cli
+    case desktop
+
+    public var displayName: String {
+        switch self {
+        case .cli: return "Antigravity CLI"
+        case .desktop: return "Antigravity Desktop"
+        }
+    }
+
+    public var compactLabel: String {
+        switch self {
+        case .cli: return "CLI"
+        case .desktop: return "Desktop"
+        }
+    }
+}
+
+/// Truthful quota telemetry capability distinct from session discovery health.
+public enum ProviderQuotaCapability: Hashable, Equatable, Sendable {
+    case available(source: QuotaSource)
+    case cliUnsupported
+    case cliOptInRequired
+    case desktopAppClosed
+    case desktopLoopbackAuthUnavailable
+    case authenticationUnavailable
+    case accountQuotaUnavailable
+    case timeout
+    case invalidResponse
+    case stale(reason: String, source: QuotaSource?)
+    case notSupported
+    case unavailable(reason: String)
+
+    /// Returns true when the state represents an expected capability limitation rather
+    /// than a broken discovery pipeline or unexpected runtime fault.
+    public var isExpectedLimitation: Bool {
+        switch self {
+        case .available, .cliUnsupported, .cliOptInRequired, .desktopAppClosed, .desktopLoopbackAuthUnavailable, .accountQuotaUnavailable, .notSupported:
+            return true
+        case .authenticationUnavailable, .timeout, .invalidResponse, .stale, .unavailable:
+            return false
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .available(let source): return "Available (\(source.displayName))"
+        case .cliUnsupported: return "CLI unsupported"
+        case .cliOptInRequired: return "CLI quota disabled (opt-in)"
+        case .desktopAppClosed: return "Desktop app closed"
+        case .desktopLoopbackAuthUnavailable: return "Desktop loopback auth not exposed"
+        case .authenticationUnavailable: return "Authentication unavailable"
+        case .accountQuotaUnavailable: return "Account quota unavailable"
+        case .timeout: return "Timed out"
+        case .invalidResponse: return "Invalid response"
+        case .stale(_, let source):
+            return source.map { "Cached observation (\($0.compactLabel))" } ?? "Cached observation"
+        case .notSupported: return "Not exposed locally"
+        case .unavailable(let reason): return reason.isEmpty ? "Unavailable" : reason
+        }
+    }
+}
+
 /// A logical group of usage buckets (e.g., "Gemini Models", "Claude and GPT models").
 public struct UsageGroup: Identifiable, Hashable, Equatable, Sendable {
     public var id: String { identifier }
     public let identifier: String
     public let label: String
+    public let description: String?
     public let buckets: [UsageBucket]
 
-    public init(identifier: String, label: String, buckets: [UsageBucket]) {
+    public init(identifier: String, label: String, description: String? = nil, buckets: [UsageBucket]) {
         self.identifier = identifier
         self.label = label
+        self.description = description
         self.buckets = buckets
     }
 }
@@ -125,6 +192,7 @@ public struct ProviderUsageSnapshot: Hashable, Equatable, Sendable {
     public let additionalGroups: [UsageGroup]
     public let isStale: Bool
     public let errorMessage: String?
+    public let source: QuotaSource?
 
     public init(
         providerID: ProviderID,
@@ -134,7 +202,8 @@ public struct ProviderUsageSnapshot: Hashable, Equatable, Sendable {
         secondaryBucket: UsageBucket? = nil,
         additionalGroups: [UsageGroup] = [],
         isStale: Bool = false,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        source: QuotaSource? = nil
     ) {
         self.providerID = providerID
         self.updatedAt = updatedAt
@@ -144,6 +213,7 @@ public struct ProviderUsageSnapshot: Hashable, Equatable, Sendable {
         self.additionalGroups = additionalGroups
         self.isStale = isStale
         self.errorMessage = errorMessage
+        self.source = source
     }
 
     /// Returns a copy of this snapshot marked as stale, optionally appending an error message.
@@ -156,7 +226,8 @@ public struct ProviderUsageSnapshot: Hashable, Equatable, Sendable {
             secondaryBucket: self.secondaryBucket,
             additionalGroups: self.additionalGroups,
             isStale: true,
-            errorMessage: error ?? self.errorMessage
+            errorMessage: error ?? self.errorMessage,
+            source: self.source
         )
     }
 
@@ -189,6 +260,7 @@ extension ProviderUsageSnapshot {
             var pacing: QuotaPacing?
             if !isStale, errorMessage == nil,
                let previous, previous.providerID == providerID,
+               previous.source == source,
                !previous.isStale, previous.errorMessage == nil,
                allBuckets.filter({ $0.identifier == bucket.identifier }).count == 1 {
                 let matches = previous.allBuckets.filter { $0.identifier == bucket.identifier }
@@ -225,9 +297,9 @@ extension ProviderUsageSnapshot {
             primaryBucket: primaryBucket.map(enriched),
             secondaryBucket: secondaryBucket.map(enriched),
             additionalGroups: additionalGroups.map {
-                UsageGroup(identifier: $0.identifier, label: $0.label, buckets: $0.buckets.map(enriched))
+                UsageGroup(identifier: $0.identifier, label: $0.label, description: $0.description, buckets: $0.buckets.map(enriched))
             },
-            isStale: isStale, errorMessage: errorMessage
+            isStale: isStale, errorMessage: errorMessage, source: source
         )
     }
 }
