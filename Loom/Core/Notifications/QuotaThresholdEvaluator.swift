@@ -121,6 +121,7 @@ public final class QuotaThresholdEvaluator: @unchecked Sendable {
         var wasDepleted: Bool
         var lastResetAt: Date?
         var lastObservedAt: Date?
+        var lastSource: QuotaSource?
     }
 
     private let lock = NSLock()
@@ -211,7 +212,12 @@ public final class QuotaThresholdEvaluator: @unchecked Sendable {
 
         var events: [MonitoringEvent] = []
         for bucket in buckets {
-            events.append(contentsOf: evaluate(provider: snapshot.providerID, bucket: bucket, observedAt: snapshot.updatedAt))
+            events.append(contentsOf: evaluate(
+                provider: snapshot.providerID,
+                bucket: bucket,
+                observedAt: snapshot.updatedAt,
+                source: snapshot.source
+            ))
         }
         return events
     }
@@ -227,7 +233,8 @@ public final class QuotaThresholdEvaluator: @unchecked Sendable {
         bucket: UsageBucket,
         windowId: String? = nil,
         isStale: Bool = false,
-        observedAt: Date = Date()
+        observedAt: Date = Date(),
+        source: QuotaSource? = nil
     ) -> [MonitoringEvent] {
         guard !isStale else { return [] }
         guard provider != .claude else { return [] }
@@ -255,7 +262,11 @@ public final class QuotaThresholdEvaluator: @unchecked Sendable {
         } else {
             crossedKnownReset = false
         }
-        if isNewWindow && crossedKnownReset && state.wasDepleted && remainingPercent >= 95.0 {
+        let sameAccountSource: Bool = {
+            guard let prior = state.lastSource, let current = source else { return true }
+            return prior == current
+        }()
+        if isNewWindow && crossedKnownReset && sameAccountSource && state.wasDepleted && remainingPercent >= 95.0 {
             let replenishmentKey = deduplicationKeyForReplenishment(
                 provider: provider,
                 bucket: bucket.identifier,
@@ -324,6 +335,7 @@ public final class QuotaThresholdEvaluator: @unchecked Sendable {
         state.lastWindowId = effectiveWindowId
         state.lastRemainingFraction = remainingFraction
         state.wasDepleted = (remainingPercent < 95.0)
+        state.lastSource = source
         bucketStates[bucketKey] = state
         saveBucketStates()
 

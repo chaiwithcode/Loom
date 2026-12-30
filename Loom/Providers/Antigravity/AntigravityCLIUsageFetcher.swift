@@ -12,12 +12,17 @@ import os
 
 public protocol AntigravityCLIUsageFetching: Sendable {
     func fetchUsage(force: Bool) async throws -> ProviderUsageSnapshot
+    func cancelInFlight() async
+    func resetCache() async
 }
 
 extension AntigravityCLIUsageFetching {
     public func fetchUsage() async throws -> ProviderUsageSnapshot {
         try await fetchUsage(force: false)
     }
+
+    public func cancelInFlight() async {}
+    public func resetCache() async {}
 }
 
 /// Runs `agy usage --json` non-interactively with explicit executable URLs, bounded timeout,
@@ -36,7 +41,35 @@ public actor AntigravityCLIUsageFetcher: AntigravityCLIUsageFetching {
     private var cachedSnapshot: ProviderUsageSnapshot?
     private var cachedAt: Date?
     private var inFlightTask: Task<ProviderUsageSnapshot, any Error>?
-    private var unsupportedUntil: Date?
+    private var backoffUntil: Date?
+    private var backoffError: AntigravityCLIUsageError?
+
+    public static func backoffDuration(for error: AntigravityCLIUsageError) -> TimeInterval? {
+        switch error {
+        case .cliUnsupported:
+            return 3600 // 1 hour
+        case .accountQuotaUnavailable:
+            return 1800 // 30 minutes
+        case .authenticationUnavailable:
+            return 900 // 15 minutes
+        case .timeout, .invalidResponse, .commandFailed:
+            return 300 // 5 minutes
+        case .cliNotFound:
+            return nil // Cheap local filesystem check
+        }
+    }
+
+    public func cancelInFlight() {
+        inFlightTask?.cancel()
+        inFlightTask = nil
+    }
+
+    public func resetCache() {
+        cachedSnapshot = nil
+        cachedAt = nil
+        backoffUntil = nil
+        backoffError = nil
+    }
 
     public init(
         cacheTTL: TimeInterval = AntigravityCLIUsageFetcher.defaultCacheTTL,
@@ -60,8 +93,8 @@ public actor AntigravityCLIUsageFetcher: AntigravityCLIUsageFetching {
         let now = nowProvider()
 
         if !force {
-            if let unsupportedUntil, now < unsupportedUntil {
-                throw AntigravityCLIUsageError.cliUnsupported
+            if let backoffUntil, let backoffError, now < backoffUntil {
+                throw backoffError
             }
             if let cachedSnapshot, let cachedAt, now.timeIntervalSince(cachedAt) < cacheTTL {
                 return cachedSnapshot
@@ -110,20 +143,22 @@ public actor AntigravityCLIUsageFetcher: AntigravityCLIUsageFetching {
         inFlightTask = task
         do {
             let snapshot = try await task.value
-            inFlightTask = nil
+            if inFlightTask == task { inFlightTask = nil }
+            try Task.checkCancellation()
             cachedSnapshot = snapshot
             cachedAt = nowProvider()
-            unsupportedUntil = nil
+            backoffUntil = nil
+            backoffError = nil
             return snapshot
         } catch let err as AntigravityCLIUsageError {
-            inFlightTask = nil
-            if case .cliUnsupported = err {
-                // Back off for an hour so older CLI builds aren't spawned repeatedly.
-                unsupportedUntil = nowProvider().addingTimeInterval(3600)
+            if inFlightTask == task { inFlightTask = nil }
+            if let duration = Self.backoffDuration(for: err) {
+                backoffUntil = nowProvider().addingTimeInterval(duration)
+                backoffError = err
             }
             throw err
         } catch {
-            inFlightTask = nil
+            if inFlightTask == task { inFlightTask = nil }
             throw error
         }
     }

@@ -157,6 +157,7 @@ public final class StatusItemController {
 
 public struct MenuBarStatusLabel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: SessionStore
     var settings: LoomSettings?
     @State private var attentionTracker = MenuBarAttentionTracker()
@@ -188,7 +189,9 @@ public struct MenuBarStatusLabel: View {
         let currentMode = mode
         let status = MenuBarStatusEvaluator.evaluate(mode: currentMode, snapshots: store.providerSnapshots)
         let attention = MenuBarAttentionState.evaluate(snapshots: store.providerSnapshots)
-        let attentionKey = "\(attention.severity.rawValue):\(attention.waitingCount):\(attention.failedCount):\(attention.allAttentionKeys.sorted().joined(separator: ","))"
+        let hasInitialLiveness = store.lastLivenessRefreshedAt != nil
+            || store.providerSnapshots.contains(where: { $0.isEnabled && $0.availability != .unknown })
+        let attentionKey = "\(hasInitialLiveness):\(attention.severity.rawValue):\(attention.waitingCount):\(attention.failedCount):\(attention.allAttentionKeys.sorted().joined(separator: ","))"
 
         HStack(spacing: 4) {
             statusIcon(for: attention)
@@ -218,6 +221,7 @@ public struct MenuBarStatusLabel: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityLabel(status: status, attention: attention, mode: currentMode))
         .onChange(of: attentionKey) { _, _ in
+            guard hasInitialLiveness else { return }
             let tracked = attentionTracker.update(with: attention)
             if tracked.isNewTransition && animateAttention {
                 triggerBriefPulse()
@@ -227,7 +231,9 @@ public struct MenuBarStatusLabel: View {
             }
         }
         .onAppear {
-            _ = attentionTracker.update(with: attention)
+            if hasInitialLiveness {
+                _ = attentionTracker.update(with: attention)
+            }
         }
         .onDisappear {
             pulseTask?.cancel()
@@ -237,11 +243,12 @@ public struct MenuBarStatusLabel: View {
 
     @ViewBuilder
     private func statusIcon(for attention: MenuBarAttentionState) -> some View {
+        let isDark = (colorScheme == .dark)
         if highlightEnabled && attention.severity == .failed {
-            Image(nsImage: LoomIcon.coloredImage(color: .systemRed))
+            Image(nsImage: LoomIcon.coloredImage(color: LoomIcon.attentionColor(isFailed: true, isDark: isDark)))
                 .renderingMode(.original)
         } else if highlightEnabled && attention.severity == .waiting {
-            Image(nsImage: LoomIcon.coloredImage(color: .systemOrange))
+            Image(nsImage: LoomIcon.coloredImage(color: LoomIcon.attentionColor(isFailed: false, isDark: isDark)))
                 .renderingMode(.original)
         } else {
             Image(nsImage: LoomIcon.menuBarImage)

@@ -5,6 +5,18 @@ All notable changes to Loom are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-30
+
+### Added
+- **Opt-In Antigravity CLI Quota (`agy usage --json`)**: Added `AntigravityCLIUsageParser` and `AntigravityCLIUsageFetcher` with explicit executable URL resolution, non-interactive execution, bounded timeout/cancellation reaping, 1 MB response cap, single-flight deduplication, 5-minute caching, and per-error backoff to prevent subprocess storms (`cliUnsupported`: 1h, `accountQuotaUnavailable`: 30m, `authenticationUnavailable`: 15m, `timeout`/`invalidResponse`/`commandFailed`: 5m). Disabled by default (`allowAntigravityCLIQuota = false`) because `agy usage` contacts Google remote servers; disabling mid-flight cancels pending work and clears CLI-sourced observations immediately.
+- **Separated Quota Capability & Diagnostics**: Introduced `QuotaSource` (`Antigravity CLI`, `Antigravity Desktop`, `Cached observation`) and `ProviderQuotaCapability` so expected quota limitations (CLI opt-in off, desktop closed, CLI unsupported, Antigravity Desktop 2.43+ loopback auth not exposed) never trigger misleading orange provider-health warnings when discovery is healthy.
+- **Menu Bar Attention Experience**: Added `MenuBarAttentionModel` / `MenuBarAttentionTracker` with high-contrast amber (waiting) and red (failed) non-template `NSImage` icons tuned for both dark and light macOS menu bars (>= 3.8:1), compact numeric badges (`99+` cap) with shape differentiation (`!` vs dot), single brief pulse on newly confirmed transitions (suppressed on startup, repeated polling, and Reduce Motion), `com.loom.attention` notification thread grouping, and General settings toggles (`Highlight icon when attention is needed`, `Show attention count`, `Animate new attention events`).
+
+### Fixed
+- **Antigravity Desktop 2.43+ Loopback Auth Handling**: Detected `language_server` processes launched with `--read_host_bridge_token_from_stdin` (without `--csrf_token`) and surfaced an honest `.desktopLoopbackAuthUnavailable` capability without extracting stdin tokens or credentials.
+- **Cross-Source Quota & Pacing Isolation**: Prevented `withObservedPacing` from computing burn rates across different quota sources (`.cli` vs `.desktop`), blocked cross-source false replenishment alerts across potentially different accounts, while preserving source-independent threshold deduplication (`15%`/`5%`) for matching bucket/window IDs.
+- **Diagnostics Redaction & Stale Display**: Sanitized non-success JSON `status` tokens before surfacing errors and labeled stale quota observations `(stale)` inside Discovery Diagnostics.
+
 ## [2.4.1] - 2026-12-30
 
 ### Fixed

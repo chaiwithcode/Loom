@@ -253,6 +253,7 @@ public final class LoomSettings {
     public var onNotifySessionFailedChanged: (@MainActor (Bool) -> Void)?
     public var onMinimumWorkingDurationChanged: (@MainActor (MinimumWorkingDuration) -> Void)?
     public var onMenuBarStatusModeChanged: (@MainActor (MenuBarStatusMode) -> Void)?
+    public var onAllowAntigravityCLIQuotaChanged: (@MainActor (Bool) -> Void)?
     public var onHasDismissedGitHubStarPromptChanged: (@MainActor (Bool) -> Void)?
     public var onOrderedProviderIDsChanged: (@MainActor ([ProviderID]) -> Void)?
 
@@ -503,6 +504,9 @@ public final class LoomSettings {
     public var allowAntigravityCLIQuota: Bool {
         didSet {
             defaults.set(allowAntigravityCLIQuota, forKey: Self.allowAntigravityCLIQuotaKey)
+            if allowAntigravityCLIQuota != oldValue {
+                onAllowAntigravityCLIQuotaChanged?(allowAntigravityCLIQuota)
+            }
         }
     }
 

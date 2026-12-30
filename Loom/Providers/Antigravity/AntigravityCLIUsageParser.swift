@@ -92,7 +92,7 @@ public enum AntigravityCLIUsageParser {
             if containsAccountRestriction(errText) {
                 throw AntigravityCLIUsageError.accountQuotaUnavailable
             }
-            throw AntigravityCLIUsageError.commandFailed(exitCode: 0, summary: "status \(status)")
+            throw AntigravityCLIUsageError.commandFailed(exitCode: 0, summary: Self.sanitizeStatusToken(status))
         }
 
         guard let command = root["command"] as? [String: Any],
@@ -246,6 +246,18 @@ public enum AntigravityCLIUsageParser {
 
     private static func parseDate(_ string: String) -> Date? {
         isoFormatter.date(from: string) ?? isoFractionalFormatter.date(from: string)
+    }
+
+    private static func sanitizeStatusToken(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 40 else {
+            return "non-success status"
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+            return "non-success status"
+        }
+        return "status \(trimmed)"
     }
 
     private static func trimmedNonEmpty(_ raw: String?) -> String? {

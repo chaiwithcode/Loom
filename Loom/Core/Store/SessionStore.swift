@@ -497,6 +497,42 @@ public final class SessionStore {
         }
     }
 
+    /// Cancels in-flight CLI quota work and drops CLI-sourced observations immediately when opted out,
+    /// or triggers a quota refresh when newly opted in.
+    public func handleAntigravityCLIQuotaOptInChanged(enabled: Bool) {
+        let provider = registeredProviders.first(where: { $0.id == .antigravity })
+        if !enabled {
+            providerGenerations[.antigravity, default: 0] += 1
+            activeProviderQuotaTasks[.antigravity]?.cancel()
+            activeProviderQuotaTasks[.antigravity] = nil
+
+            if let index = providerSnapshots.firstIndex(where: { $0.providerID == .antigravity }) {
+                if providerSnapshots[index].usage?.source == .cli {
+                    providerSnapshots[index].usage = nil
+                    providerSnapshots[index].usageErrorMessage = nil
+                    providerSnapshots[index].quotaCapability = .cliOptInRequired
+                } else if providerSnapshots[index].quotaCapability != .available(source: .desktop) {
+                    providerSnapshots[index].quotaCapability = .cliOptInRequired
+                    providerSnapshots[index].usageErrorMessage = nil
+                }
+            }
+            publishWidgetSnapshot()
+            if let provider {
+                Task {
+                    await provider.cancelOptInQuota()
+                }
+            }
+        } else {
+            if activeQuotaTask != nil || activeRefreshTask != nil {
+                needsSubsequentQuotaRefresh = true
+            } else {
+                Task { @MainActor [weak self] in
+                    await self?.refreshQuota()
+                }
+            }
+        }
+    }
+
     // MARK: - Periodic Refresh Loop Control
 
     /// Starts background periodic refresh loops separating lightweight liveness refresh

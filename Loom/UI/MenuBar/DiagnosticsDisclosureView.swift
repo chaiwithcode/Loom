@@ -126,7 +126,7 @@ public struct DiagnosticsDisclosureView: View {
             }
 
             if let usage = snapshot.usage {
-                metricRow("Quota observation", value: formatTimestamp(usage.updatedAt))
+                metricRow("Quota observation", value: usage.isStale ? "\(formatTimestamp(usage.updatedAt)) (stale)" : formatTimestamp(usage.updatedAt))
                 if let source = usage.source {
                     metricRow("Quota source", value: source.displayName)
                 }

@@ -260,6 +260,7 @@ extension ProviderUsageSnapshot {
             var pacing: QuotaPacing?
             if !isStale, errorMessage == nil,
                let previous, previous.providerID == providerID,
+               previous.source == source,
                !previous.isStale, previous.errorMessage == nil,
                allBuckets.filter({ $0.identifier == bucket.identifier }).count == 1 {
                 let matches = previous.allBuckets.filter { $0.identifier == bucket.identifier }

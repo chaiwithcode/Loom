@@ -93,6 +93,17 @@ public final class AntigravityProvider: AgentProvider, Sendable {
         await storage.getQuotaCapability()
     }
 
+    public func cancelOptInQuota() async {
+        await cliUsageFetcher.cancelInFlight()
+        await cliUsageFetcher.resetCache()
+        let current = await storage.getQuotaCapability()
+        if case .available(let source) = current, source == .cli {
+            await storage.updateQuotaCapability(.cliOptInRequired)
+        } else if current != .available(source: .desktop) {
+            await storage.updateQuotaCapability(.cliOptInRequired)
+        }
+    }
+
     public func fetchUsage() async throws -> ProviderUsageSnapshot? {
         let cliOptedIn = isCLIQuotaEnabled()
         var cliFailureCapability: ProviderQuotaCapability? = nil
@@ -101,6 +112,11 @@ public final class AntigravityProvider: AgentProvider, Sendable {
         if cliOptedIn {
             do {
                 let snapshot = try await cliUsageFetcher.fetchUsage(force: false)
+                // Re-check opt-in after await so disabling mid-flight never surfaces CLI data.
+                guard isCLIQuotaEnabled() else {
+                    await cliUsageFetcher.resetCache()
+                    throw CancellationError()
+                }
                 await storage.updateQuotaCapability(.available(source: .cli))
                 return snapshot
             } catch let cliError as AntigravityCLIUsageError {

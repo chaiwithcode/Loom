@@ -403,6 +403,131 @@ final class AntigravityCLIQuotaTests: XCTestCase {
             return false
         }))
     }
+
+    func testBackoffPreventsSubprocessStormsOnAuthTimeoutAndMalformedErrors() async throws {
+        var currentTime = Date(timeIntervalSince1970: 1_800_000_000)
+
+        let cases: [(Int32, String, AntigravityCLIUsageError, TimeInterval)] = [
+            (1, "Error: not logged in", .authenticationUnavailable, 900),
+            (1, "quota not available for your account", .accountQuotaUnavailable, 1800),
+            (2, "unexpected error", .commandFailed(exitCode: 2, summary: "exit code 2"), 300)
+        ]
+
+        for (code, stderr, expected, expectedBackoff) in cases {
+            let counter = TestCounter()
+            let fetcher = AntigravityCLIUsageFetcher(
+                executableResolver: { URL(fileURLWithPath: "/usr/local/bin/agy") },
+                commandRunner: { _, _, _ in
+                    await counter.increment()
+                    return (code, Data(), Data(stderr.utf8))
+                },
+                now: { currentTime }
+            )
+
+            do { _ = try await fetcher.fetchUsage(); XCTFail("Expected \(expected)") }
+            catch let err as AntigravityCLIUsageError { XCTAssertEqual(err, expected) }
+
+            // Retry before backoff expires must not re-spawn subprocess.
+            currentTime = currentTime.addingTimeInterval(60)
+            do { _ = try await fetcher.fetchUsage(); XCTFail("Expected backoff error \(expected)") }
+            catch let err as AntigravityCLIUsageError { XCTAssertEqual(err, expected) }
+            let callsDuringBackoff = await counter.value
+            XCTAssertEqual(callsDuringBackoff, 1)
+
+            // Retry after backoff expires re-runs subprocess.
+            currentTime = currentTime.addingTimeInterval(expectedBackoff)
+            do { _ = try await fetcher.fetchUsage(); XCTFail("Expected \(expected)") }
+            catch let err as AntigravityCLIUsageError { XCTAssertEqual(err, expected) }
+            let callsAfterBackoff = await counter.value
+            XCTAssertEqual(callsAfterBackoff, 2)
+        }
+    }
+
+    func testCrossSourceIsolationForPacingAndReplenishment() {
+        let r1 = Date(timeIntervalSince1970: 1_800_010_000)
+        let r2 = Date(timeIntervalSince1970: 1_800_028_000)
+        let cliSnap = ProviderUsageSnapshot(
+            providerID: .antigravity,
+            updatedAt: r1.addingTimeInterval(-600),
+            primaryBucket: UsageBucket(identifier: "gemini-5h", label: "Gemini 5h", usedFraction: 0.20, resetsAt: r1, windowDurationMins: 300),
+            source: .cli
+        )
+        let desktopLater = ProviderUsageSnapshot(
+            providerID: .antigravity,
+            updatedAt: r1.addingTimeInterval(-60),
+            primaryBucket: UsageBucket(identifier: "gemini-5h", label: "Gemini 5h", usedFraction: 0.30, resetsAt: r1, windowDurationMins: 300),
+            source: .desktop
+        )
+        XCTAssertNil(desktopLater.withObservedPacing(comparedTo: cliSnap).primaryBucket?.observedPacing)
+
+        let evaluator = QuotaThresholdEvaluator()
+        let cliDepleted = ProviderUsageSnapshot(
+            providerID: .antigravity,
+            updatedAt: r1.addingTimeInterval(-300),
+            primaryBucket: UsageBucket(identifier: "gemini-5h", label: "Gemini 5h", usedFraction: 0.90, resetsAt: r1),
+            source: .cli
+        )
+        let desktopFresh = ProviderUsageSnapshot(
+            providerID: .antigravity,
+            updatedAt: r1.addingTimeInterval(60),
+            primaryBucket: UsageBucket(identifier: "gemini-5h", label: "Gemini 5h", usedFraction: 0.01, resetsAt: r2),
+            source: .desktop
+        )
+        _ = evaluator.evaluate(snapshot: cliDepleted)
+        let crossSourceResetEvents = evaluator.evaluate(snapshot: desktopFresh)
+        XCTAssertFalse(crossSourceResetEvents.contains(where: {
+            if case .quotaReplenished = $0 { return true }
+            return false
+        }), "Different source (CLI -> Desktop) must not emit spurious replenishment alert across potentially different accounts")
+    }
+
+    func testSanitizesNonSuccessStatusTokenInDiagnostics() {
+        let json = #"{"status":"SECRET_TOKEN=abc123 sk-1234567890"}"#
+        XCTAssertThrowsError(try AntigravityCLIUsageParser.parse(data: Data(json.utf8))) { err in
+            guard case AntigravityCLIUsageError.commandFailed(0, let summary) = err else {
+                return XCTFail("Expected commandFailed, got \(err)")
+            }
+            XCTAssertEqual(summary, "non-success status")
+            XCTAssertFalse(summary.contains("sk-"))
+            XCTAssertFalse(summary.contains("SECRET_TOKEN"))
+        }
+    }
+
+    @MainActor
+    func testOptingOutOfCLIQuotaClearsCLISnapshotAndResetsCache() async throws {
+        let cliSnapshot = try AntigravityCLIUsageParser.parse(data: Data(realSanitizedFixture.utf8))
+        let spy = CancelResetSpyCLIUsageFetcher(snapshot: cliSnapshot)
+        let provider = AntigravityProvider(
+            processDiscoverer: StubAGProcessDiscoverer(running: false),
+            usageFetcher: StubAGUsageFetcher(result: .failure(AntigravityUsageError.processNotFound)),
+            cliUsageFetcher: spy,
+            isCLIQuotaEnabled: { true }
+        )
+        let store = SessionStore(providers: [provider])
+        await store.refreshQuota()
+        XCTAssertEqual(store.snapshot(for: .antigravity)?.usage?.source, .cli)
+
+        store.handleAntigravityCLIQuotaOptInChanged(enabled: false)
+        XCTAssertNil(store.snapshot(for: .antigravity)?.usage)
+        XCTAssertEqual(store.snapshot(for: .antigravity)?.quotaCapability, .cliOptInRequired)
+
+        // Wait briefly for detached provider cleanup task
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let cancelCount = await spy.cancelCount
+        let resetCount = await spy.resetCount
+        XCTAssertEqual(cancelCount, 1)
+        XCTAssertEqual(resetCount, 1)
+    }
+}
+
+private actor CancelResetSpyCLIUsageFetcher: AntigravityCLIUsageFetching {
+    let snapshot: ProviderUsageSnapshot
+    private(set) var cancelCount = 0
+    private(set) var resetCount = 0
+    init(snapshot: ProviderUsageSnapshot) { self.snapshot = snapshot }
+    func fetchUsage(force: Bool) async throws -> ProviderUsageSnapshot { snapshot }
+    func cancelInFlight() async { cancelCount += 1 }
+    func resetCache() async { resetCount += 1 }
 }
 
 private struct StubProcessExecutor: ProcessExecuting {

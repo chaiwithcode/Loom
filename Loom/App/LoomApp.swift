@@ -169,6 +169,9 @@ struct LoomApp: App {
         initialSettings.onEnabledProvidersChanged = { [weak initialStore] enabledIDs in
             initialStore?.updateEnabledProviders(enabledIDs)
         }
+        initialSettings.onAllowAntigravityCLIQuotaChanged = { [weak initialStore] enabled in
+            initialStore?.handleAntigravityCLIQuotaOptInChanged(enabled: enabled)
+        }
         _store = State(initialValue: initialStore)
         _settings = State(initialValue: initialSettings)
 

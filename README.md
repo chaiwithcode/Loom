@@ -10,7 +10,7 @@
 
 Loom watches local coding agents on your Mac and shows which sessions need your attention. Check which sessions are working, waiting, idle, or failed, and open diagnostics when discovery needs a closer look. Loom observes local processes and provider data; it does not control agents or edit your projects.
 
-**Loom 2.4.1** supports Apple Silicon (`arm64`) and macOS 14 or later, restoring native macOS 26 Liquid Glass linking (`--build-system native` + SDK preflight validation), fixing menu bar popover anchoring and sizing, refining Settings contrast/focus/window sizing, suppressing short-interval quota burn-rate spikes, and clarifying quota availability labels. See the [2.4.1 release notes](docs/RELEASE_NOTES_v2.4.1.md) (and [2.4.0](docs/RELEASE_NOTES_v2.4.0.md), [2.3.0](docs/RELEASE_NOTES_v2.3.0.md), [2.2.1](docs/RELEASE_NOTES_v2.2.1.md), [2.2.0](docs/RELEASE_NOTES_v2.2.0.md), [2.0](docs/RELEASE_NOTES_v2.0.0.md)) for details.
+**Loom 2.5.0** supports Apple Silicon (`arm64`) and macOS 14 or later, adding opt-in Antigravity CLI quota (`agy usage --json`), honest Antigravity Desktop 2.43+ loopback auth handling, separated quota-capability diagnostics, and high-contrast menu bar attention indicators (amber waiting / red failed with `99+` badges and single-pulse transitions). Includes all v2.4.1 Liquid Glass, popover anchoring, Settings, and burn-rate fixes. See the [2.5.0 release notes](docs/RELEASE_NOTES_v2.5.0.md) (and [2.4.1](docs/RELEASE_NOTES_v2.4.1.md), [2.4.0](docs/RELEASE_NOTES_v2.4.0.md), [2.3.0](docs/RELEASE_NOTES_v2.3.0.md), [2.2.1](docs/RELEASE_NOTES_v2.2.1.md), [2.2.0](docs/RELEASE_NOTES_v2.2.0.md), [2.0](docs/RELEASE_NOTES_v2.0.0.md)) for details.
 
 ## Installation
 
@@ -42,7 +42,10 @@ Loom supports session discovery for **T3 Code**, **OpenAI Codex**, **Google Anti
 
 ## Quotas and notifications
 
-For Codex and Antigravity, Loom can show quota data available through their local interfaces and send threshold or reset notifications. Quota alerts support **15%** and **5%** thresholds. Claude Code does not expose quota through its upstream local interface. Quota readings are observations and may be unavailable when a provider cannot be reached.
+For Codex and Antigravity, Loom can show quota data available through their local interfaces and send threshold or reset notifications. Quota alerts support **15%** and **5%** thresholds. Claude Code and T3 Code do not expose quota through their upstream local interfaces. Quota readings are observations and may be unavailable when a provider cannot be reached.
+
+- **Antigravity Desktop 2.43+ note**: Newer Antigravity Desktop builds pass their loopback bridge token privately over stdin (`--read_host_bridge_token_from_stdin`) instead of process arguments. Loom never extracts private tokens, cookies, or credentials, so desktop loopback quota is unavailable on those builds unless a legacy `--csrf_token` flag is present.
+- **Opt-in Antigravity CLI quota**: In **Settings → Providers**, you can optionally enable **Allow Antigravity CLI quota (`agy usage`)**. It is **disabled by default** to preserve local-first operation because `agy usage --json` contacts Google's remote servers. When enabled, Loom polls at most every 5 minutes, deduplicates concurrent calls, backs off on errors, and cancels/clears CLI-sourced data immediately when disabled.
 
 <p align="center"><a href="docs/loom-2.0-desktop-usage.png"><img src="docs/loom-2.0-window-usage.png" width="380" alt="Loom 2.0 Usage view showing observed provider quota and reset information"></a></p>
 

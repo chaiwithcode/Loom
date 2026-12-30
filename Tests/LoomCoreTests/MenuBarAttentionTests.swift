@@ -141,4 +141,88 @@ final class MenuBarAttentionTests: XCTestCase {
         XCTAssertTrue(settings.showMenuBarAttentionCount)
         XCTAssertTrue(settings.animateMenuBarAttention)
     }
+
+    func testLargeAttentionCountsAndMultiProviderRecovery() {
+        let now = Date()
+        let codexSessions = (1...60).map { makeSession(id: "w-\($0)", provider: .codex, state: .waiting, lastActivityAt: now) }
+        let claudeSessions = (1...45).map { makeSession(id: "w-\($0)", provider: .claude, state: .waiting, lastActivityAt: now) }
+        let state = MenuBarAttentionState.evaluate(snapshots: [
+            ProviderSnapshot(providerID: .codex, displayName: "Codex", availability: .available, sessions: codexSessions),
+            ProviderSnapshot(providerID: .claude, displayName: "Claude", availability: .available, sessions: claudeSessions)
+        ], now: now)
+
+        XCTAssertEqual(state.waitingCount, 105)
+        XCTAssertEqual(state.failedCount, 0)
+        XCTAssertEqual(state.severity, .waiting)
+        XCTAssertEqual(state.accessibilitySummary, "105 waiting for input")
+
+        // Same session key in both waiting and failed promotes strictly to failed (no double-count)
+        let overlap = MenuBarAttentionState.evaluate(snapshots: [
+            ProviderSnapshot(providerID: .codex, displayName: "Codex", availability: .available, sessions: [
+                makeSession(id: "same-id", state: .waiting, lastActivityAt: now),
+                makeSession(id: "same-id", state: .failed, lastActivityAt: now)
+            ])
+        ], now: now)
+        XCTAssertEqual(overlap.waitingCount, 0)
+        XCTAssertEqual(overlap.failedCount, 1)
+        XCTAssertEqual(overlap.totalCount, 1)
+        XCTAssertEqual(overlap.severity, .failed)
+
+        // Full recovery returns to .none
+        let recovered = MenuBarAttentionState.evaluate(snapshots: [
+            ProviderSnapshot(providerID: .codex, displayName: "Codex", availability: .available, sessions: [
+                makeSession(id: "same-id", state: .working, lastActivityAt: now)
+            ])
+        ], now: now)
+        XCTAssertEqual(recovered.severity, .none)
+        XCTAssertEqual(recovered.totalCount, 0)
+        XCTAssertFalse(recovered.hasAttention)
+    }
+
+    func testNotificationGroupingPrivacyAndDeepLinkRouting() {
+        let secretSession = AgentSession(
+            id: "secret-1",
+            provider: .codex,
+            projectName: "/Users/alice/private/secret-app",
+            projectPath: URL(fileURLWithPath: "/Users/alice/private/secret-app"),
+            state: .waiting,
+            lastActivityAt: Date()
+        )
+        let policy = NotificationPolicy(config: NotificationPolicyConfig(hideProjectPaths: true))
+        let event = MonitoringEvent.sessionStateTransition(session: secretSession, fromState: .working, toState: .waiting)
+        let formatted = policy.formatNotification(for: policy.sanitize(event: event))
+        XCTAssertFalse(formatted.title.contains("/Users/alice"))
+        XCTAssertTrue(formatted.title.contains("secret-app"))
+        XCTAssertEqual(formatted.subtitle, "Waiting")
+
+        let route = NotificationDeepLinkResolver.resolve(
+            targetTab: "sessions",
+            providerID: .codex,
+            sessionID: "secret-1",
+            snapshots: [
+                ProviderSnapshot(providerID: .codex, displayName: "Codex", availability: .available, sessions: [secretSession])
+            ]
+        )
+        if case .sessionFound(let match) = route {
+            XCTAssertEqual(match.session.id, "secret-1")
+            XCTAssertEqual(match.providerID, .codex)
+        } else {
+            XCTFail("Expected .sessionFound route, got \(route)")
+        }
+
+        // Cross-provider ID must never match
+        let wrongProvider = NotificationDeepLinkResolver.resolve(
+            targetTab: "sessions",
+            providerID: .claude,
+            sessionID: "secret-1",
+            snapshots: [
+                ProviderSnapshot(providerID: .codex, displayName: "Codex", availability: .available, sessions: [secretSession])
+            ]
+        )
+        if case .sessionMissing = wrongProvider {
+            // Expected
+        } else {
+            XCTFail("Expected .sessionMissing across mismatched provider, got \(wrongProvider)")
+        }
+    }
 }
