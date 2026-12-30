@@ -20,10 +20,15 @@ scripts/release.sh
         │                Compute SHA-256 (ZIP + DMG) -> Generate Sparkle appcast.xml ->
         │                Stage Homebrew cask -> Pre-publish summary)
         │
-        └── --publish   (Confirm -> Push Git tag vX.Y -> Create GitHub Release ->
-                         Upload ZIP, DMG, SHA256SUMS, appcast ->
-                         Verify uploaded checksums -> Synchronize Homebrew tap ->
-                         Deploy Sparkle update feed to GitHub Pages)
+        ├── --publish   (Confirm -> Push Git tag vX.Y -> Create GitHub Release ->
+        │                Upload ZIP, DMG, SHA256SUMS, appcast ->
+        │                Verify uploaded checksums -> Synchronize Homebrew tap ->
+        │                Dispatch fresh pages.yml on main & verify live feed)
+        │
+        └── --resume-post-release
+                        (Interrupted-release recovery: verify existing remote
+                         ZIP/DMG/appcast match local SHA256SUMS.txt ->
+                         Synchronize Homebrew tap -> Dispatch fresh pages.yml)
 ```
 
 ---
@@ -131,10 +136,21 @@ Compiles release binary, signs inside-out with Developer ID and Hardened Runtime
 ```
 *(For local testing without Apple notarization credentials, append `--skip-notarization`)*.
 
-### Step 3: Publish Release
-Reviews artifact hashes, prompts for confirmation, creates & pushes git tag `v1.0`, uploads canonical ZIP, DMG, `SHA256SUMS.txt`, and `appcast.xml` to GitHub Releases, verifies remote checksums for both assets, synchronizes `chaiwithcode/homebrew-tap`, and deploys the Sparkle feed to GitHub Pages:
+### Step 3: Dry-Run & Publish Release
+Run a zero-mutation dry-run first (validates all preflight gates, signatures, stapling, archived ZIP contents, `appcast.xml`, staged cask, and prints planned commands; warns if not yet on `main`):
+```bash
+./scripts/release.sh 1.0 --publish --dry-run
+```
+
+Once merged to `main` with a clean working tree, publish the release. Real `--publish` **requires branch `main`**, cross-checks app/widget/pbxproj/`AppVersion.swift`/`release-package.sh`/`Resources/Info.plist` versions, validates `dist/appcast.xml`, `dist/chaiwithcode-loom.rb`, and archived ZIP contents, pushes tag `v1.0`, creates the GitHub Release, verifies remote ZIP/DMG checksums, syncs `chaiwithcode/homebrew-tap` (without modifying Loom's tracked `homebrew-tap/` copy), and dispatches a fresh `pages.yml` run on `main`:
 ```bash
 ./scripts/release.sh 1.0 --publish
+```
+
+### Interrupted-Release Recovery
+If GitHub Release `v1.0` was already created but Homebrew tap sync or GitHub Pages failed afterwards, `--publish` continues to refuse duplicate releases. Use `--resume-post-release` instead — it verifies the existing remote release's ZIP, DMG, and `appcast.xml` match your local `dist/` artifacts before retrying tap sync and dispatching a fresh `pages.yml` run on `main`:
+```bash
+./scripts/release.sh 1.0 --resume-post-release
 ```
 
 ---
@@ -144,14 +160,15 @@ Reviews artifact hashes, prompts for confirmation, creates & pushes git tag `v1.
 Loom uses a clean, zero-secret CI/CD model:
 
 1. **`.github/workflows/ci.yml`**:
-   - Runs tests and builds on pull requests and pushes to `main`.
-   - Never touches release credentials or distribution pipelines.
+   - Runs on `pull_request` (`main`, `develop`), `push` to `main` (not PR branches or tags), and `workflow_dispatch` with a selectable macOS runner fallback (`macos-15`, `macos-26`, `macos-15-intel`).
+   - Uses a ruleset-safe docs-only fast path so documentation/website-only PRs satisfy the required `build-and-test` check on Ubuntu without consuming macOS runner capacity.
+   - Do **not** attach a developer's Mac as a persistent self-hosted runner for public PRs; keep signed/notarized releases locally verified.
 
 2. **`.github/workflows/pages.yml`**:
-   - Deploys `appcast.xml` to GitHub Pages (`https://chaiwithcode.github.io/Loom/appcast.xml`).
-   - Automatically triggered when a GitHub Release is published (`release: [published]`).
+   - Deploys `appcast.xml` and website assets to GitHub Pages (`https://chaiwithcode.github.io/Loom/appcast.xml`).
+   - Runs via `workflow_dispatch` on `main` (triggered explicitly by `scripts/release.sh` after `gh release create`) and `push` to `main` when Pages sources change. Tag-ref `release: [published]` triggers are not used because the `github-pages` environment protection policy allows only `main` and `gh-pages`.
    - Uses standard `GITHUB_TOKEN` (`permissions: pages: write`). **Zero secrets required**.
-   - Downloads the appcast from the triggering release and the promotional videos from `PROMO_RELEASE_TAG` (default `v2.0.0`). The release workflow should attach `Loom-Demo-16x9.mp4` and `Loom-Demo-9x16.mp4`; deliberately update the promo tag when a later release replaces those videos.
+   - Downloads the appcast from the latest published release and promotional videos from `PROMO_RELEASE_TAG` (default `v2.0.0`).
    - The website links downloads through GitHub's stable latest-release URLs. Demo-video context and attribution are maintained in [`docs/DEMO_MEDIA.md`](DEMO_MEDIA.md).
 
 ---
@@ -170,13 +187,17 @@ brew install --cask chaiwithcode/tap/chaiwithcode-loom
 ```
 
 ### Automated Updates
-The release orchestrator automatically updates `chaiwithcode/homebrew-tap` with the exact version and canonical SHA-256 during the `--publish` step:
+The release orchestrator stages `dist/chaiwithcode-loom.rb` and synchronizes the remote `chaiwithcode/homebrew-tap` clone during `--publish` (leaving the tracked `homebrew-tap/` directory in this repository untouched) and handles existing `update-loom-<version>` PRs idempotently:
 ```bash
 ./scripts/release.sh <version> --publish
 ```
 Or independently via:
 ```bash
 ./scripts/update-homebrew-tap.sh <version> [sha256] --sync
+```
+Verify the tap after sync/merge:
+```bash
+brew update && brew info --cask chaiwithcode/tap/chaiwithcode-loom
 ```
 
 ---

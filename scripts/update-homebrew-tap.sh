@@ -64,14 +64,9 @@ LOCAL_DIST_CASK="${DIST_DIR}/chaiwithcode-loom.rb"
 generate_cask_ruby "${VERSION}" "${SHA256}" > "${LOCAL_DIST_CASK}"
 echo "==> Staged local cask at ${LOCAL_DIST_CASK}"
 
-# 2. Stage in homebrew-tap/ working tree if present
+# 2. Synchronize with remote chaiwithcode/homebrew-tap only when --sync was passed.
+# Never mutate the tracked homebrew-tap/ directory inside the Loom repository.
 LOCAL_REPO_TAP="${ROOT_DIR}/homebrew-tap"
-if [[ "${SYNC_TAP}" == "1" && -d "${LOCAL_REPO_TAP}/Casks" ]]; then
-    generate_cask_ruby "${VERSION}" "${SHA256}" > "${LOCAL_REPO_TAP}/Casks/chaiwithcode-loom.rb"
-    echo "==> Staged cask in local workspace at ${LOCAL_REPO_TAP}/Casks/chaiwithcode-loom.rb"
-fi
-
-# 3. Synchronize with remote chaiwithcode/homebrew-tap only when --sync was passed.
 if [[ "${SYNC_TAP}" == "1" ]]; then
     echo "==> Synchronizing with remote GitHub tap chaiwithcode/homebrew-tap..."
     TAP_WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/loom-tap-sync.XXXXXX")"
@@ -127,18 +122,36 @@ if [[ "${SYNC_TAP}" == "1" ]]; then
             exit 0
         fi
 
-        # Check if direct push to main succeeds, otherwise create PR
+        # Check if direct push to main succeeds, otherwise create or update PR
         git add Casks/chaiwithcode-loom.rb
         git commit -m "chore(cask): update Loom to ${VERSION}"
-        
+
         if git push origin main 2>/dev/null; then
             echo "==> Directly updated Casks/chaiwithcode-loom.rb on main in ${TAP_REPO}."
         else
-            echo "==> Direct push failed or branch protected; opening Pull Request..."
+            echo "==> Direct push failed or branch protected; opening or updating Pull Request..."
             BRANCH_NAME="update-loom-${VERSION}"
-            git checkout -b "${BRANCH_NAME}"
-            git push -u origin "${BRANCH_NAME}"
+            EXISTING_PR=""
             if command -v gh >/dev/null 2>&1; then
+                EXISTING_PR="$(gh pr list --repo "${TAP_REPO}" --head "${BRANCH_NAME}" --state open --json url -q '.[0].url' 2>/dev/null || true)"
+            fi
+
+            git checkout -B "${BRANCH_NAME}"
+            if git ls-remote --exit-code --heads origin "${BRANCH_NAME}" >/dev/null 2>&1; then
+                git fetch origin "refs/heads/${BRANCH_NAME}:refs/remotes/origin/${BRANCH_NAME}" >/dev/null 2>&1 || true
+                if ! git diff --quiet "refs/remotes/origin/${BRANCH_NAME}" HEAD -- Casks/chaiwithcode-loom.rb; then
+                    git push --force-with-lease -u origin "${BRANCH_NAME}"
+                    echo "==> Updated remote branch '${BRANCH_NAME}' in ${TAP_REPO}."
+                else
+                    echo "==> Remote branch '${BRANCH_NAME}' already has identical cask content."
+                fi
+            else
+                git push -u origin "${BRANCH_NAME}"
+            fi
+
+            if [[ -n "${EXISTING_PR}" ]]; then
+                echo "==> Open Pull Request already exists in ${TAP_REPO}: ${EXISTING_PR}"
+            elif command -v gh >/dev/null 2>&1; then
                 gh pr create \
                     --repo "${TAP_REPO}" \
                     --title "Update Loom to ${VERSION}" \
@@ -148,8 +161,8 @@ if [[ "${SYNC_TAP}" == "1" ]]; then
 - Release URL: https://github.com/chaiwithcode/Loom/releases/tag/v${VERSION}" \
                     --base main \
                     --head "${BRANCH_NAME}"
+                echo "==> Successfully created Pull Request in ${TAP_REPO}."
             fi
-            echo "==> Successfully created Pull Request in ${TAP_REPO}."
         fi
     fi
 fi

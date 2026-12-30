@@ -30,6 +30,7 @@ echo "=========================================================="
 # 1. Syntax validations
 check "release.sh syntax" "bash -n scripts/release.sh"
 check "release-package.sh syntax" "bash -n scripts/release-package.sh"
+check "build-app.sh syntax" "bash -n scripts/build-app.sh"
 check "package-dmg.sh syntax" "bash -n scripts/package-dmg.sh"
 check "update-homebrew-tap.sh syntax" "bash -n scripts/update-homebrew-tap.sh"
 check "generate-appcast.sh syntax" "bash -n scripts/generate-appcast.sh"
@@ -61,10 +62,22 @@ check "release-package writes dual SHA256SUMS (ZIP and DMG)" \
 
 check "release-package preserves ZIP for Homebrew tap sync" \
     "grep -q 'scripts/update-homebrew-tap.sh.*ZIP_SHA' scripts/release-package.sh"
+check "build-app asserts arm64 for app and widget" \
+    "grep -q 'lipo -archs' scripts/build-app.sh && grep -q 'assert_arm64_binary \"\${MACOS_DIR}/Loom\"' scripts/build-app.sh && grep -q 'assert_arm64_binary \"\${WIDGET_APPEX}/Contents/MacOS/LoomWidgetExtension\"' scripts/build-app.sh"
+check "build-app verifies embedded widget version parity" \
+    "grep -q 'WIDGET_SHORT_VER.*APP_SHORT_VER' scripts/build-app.sh && grep -q 'WIDGET_BUILD_VER.*APP_BUILD_VER' scripts/build-app.sh"
 check "release-package refuses to overwrite a canonical ZIP" \
     "grep -q 'Canonical ZIP already exists' scripts/release-package.sh"
+check "release-package refuses to overwrite a canonical DMG" \
+    "grep -q 'Canonical DMG already exists' scripts/release-package.sh"
+check "release-package normalizes canonical ZIP permissions" \
+    "grep -q 'chmod 0644 \"\${CANONICAL_ZIP}\"' scripts/release-package.sh"
 check "Homebrew sync requires explicit --sync, not token presence" \
     "grep -q '^SYNC_TAP=0' scripts/update-homebrew-tap.sh && awk '/^if \\[\\[.*SYNC_TAP/ { if (\$0 ~ /HOMEBREW_TAP_TOKEN/) bad=1 } END { exit bad }' scripts/update-homebrew-tap.sh"
+check "Homebrew sync never writes tracked homebrew-tap Cask" \
+    "! grep -q 'homebrew-tap/Casks/chaiwithcode-loom.rb' scripts/update-homebrew-tap.sh && ! grep -q 'LOCAL_REPO_TAP.*/Casks/chaiwithcode-loom.rb' scripts/update-homebrew-tap.sh"
+check "Homebrew sync checks existing PR before gh pr create" \
+    "grep -q 'gh pr list --repo' scripts/update-homebrew-tap.sh"
 
 # 3. Release orchestrator prepare & publish invariants
 check "release.sh prepare requires both ZIP and DMG" \
@@ -84,6 +97,14 @@ check "release.sh publish verifies both uploaded ZIP and DMG" \
 
 check "release.sh publish passes ZIP SHA to Homebrew tap" \
     "grep -q 'update-homebrew-tap.sh.*computed_zip_sha' scripts/release.sh"
+check "release.sh supports --dry-run and --resume-post-release" \
+    "grep -q -- '--dry-run)' scripts/release.sh && grep -q -- '--resume-post-release' scripts/release.sh"
+check "release.sh removes stale existing-release attach message" \
+    "! grep -q 'canonical assets will be published/attached' scripts/release.sh"
+check "release.sh prepare runs pipeline and pages verification" \
+    "grep -q 'scripts/verify-release-pipeline.sh' scripts/release.sh && grep -q 'scripts/verify-pages-staging.sh' scripts/release.sh"
+check "release.sh dispatches fresh pages.yml run on main" \
+    "grep -q 'gh workflow run \"\${pages_workflow}\" --repo chaiwithcode/Loom --ref main' scripts/release.sh && ! grep -q 'Detected running Pages workflow' scripts/release.sh"
 
 # 4. Mock checksum generation and verification logic
 TEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/loom-pipeline-probe.XXXXXX")"
@@ -184,7 +205,54 @@ else
     FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 
-# 5. Offline refusal scenarios: an existing versioned ZIP and an existing public release.
+# Prove tracked homebrew-tap Cask stays untouched even when --sync runs against a mocked remote.
+TAP_SYNC_FIXTURE="${TEST_TMP}/tap-sync-fixture"
+mkdir -p "${TAP_SYNC_FIXTURE}/scripts" "${TAP_SYNC_FIXTURE}/homebrew-tap/Casks" "${TAP_SYNC_FIXTURE}/dist" "${TAP_SYNC_FIXTURE}/bin"
+cp scripts/update-homebrew-tap.sh "${TAP_SYNC_FIXTURE}/scripts/update-homebrew-tap.sh"
+printf 'tracked cask untouched\n' > "${TAP_SYNC_FIXTURE}/homebrew-tap/Casks/chaiwithcode-loom.rb"
+TAP_SYNC_BEFORE="$(shasum -a 256 "${TAP_SYNC_FIXTURE}/homebrew-tap/Casks/chaiwithcode-loom.rb" | awk '{print $1}')"
+cat > "${TAP_SYNC_FIXTURE}/bin/gh" <<'MOCK'
+#!/bin/sh
+if [ "$1" = repo ] && [ "$2" = view ]; then exit 0; fi
+if [ "$1" = pr ] && [ "$2" = list ]; then echo ""; exit 0; fi
+exit 0
+MOCK
+cat > "${TAP_SYNC_FIXTURE}/bin/git" <<'MOCK'
+#!/bin/sh
+case "$1" in
+  clone)
+    mkdir -p "$3/Casks"
+    exit 0
+    ;;
+  diff)
+    # Force update path
+    exit 1
+    ;;
+  push)
+    # Simulate direct push to main failing, PR branch push succeeding
+    if [ "$2" = origin ] && [ "$3" = main ]; then exit 1; fi
+    exit 0
+    ;;
+  ls-remote)
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+MOCK
+chmod +x "${TAP_SYNC_FIXTURE}/bin/gh" "${TAP_SYNC_FIXTURE}/bin/git"
+if (cd "${TAP_SYNC_FIXTURE}" && PATH="${TAP_SYNC_FIXTURE}/bin:${PATH}" bash scripts/update-homebrew-tap.sh 9.9 "${MOCK_ZIP_SHA}" --sync) >"${TEST_TMP}/tap-sync.out" 2>&1 && \
+   [[ "${TAP_SYNC_BEFORE}" == "$(shasum -a 256 "${TAP_SYNC_FIXTURE}/homebrew-tap/Casks/chaiwithcode-loom.rb" | awk '{print $1}')" ]] && \
+   [[ -f "${TAP_SYNC_FIXTURE}/dist/chaiwithcode-loom.rb" ]]; then
+    echo "Checking Homebrew --sync keeps tracked Cask immutable... [PASS]"
+    PASS_COUNT=$((PASS_COUNT + 1))
+else
+    echo "Checking Homebrew --sync keeps tracked Cask immutable... [FAIL]"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+fi
+
+# 5. Offline refusal scenarios: existing canonical ZIP/DMG, existing public release, dry-run, and resume.
 PACKAGE_FIXTURE="${TEST_TMP}/package-fixture"
 mkdir -p "${PACKAGE_FIXTURE}/scripts" "${PACKAGE_FIXTURE}/dist"
 cp scripts/release-package.sh "${PACKAGE_FIXTURE}/scripts/release-package.sh"
@@ -201,36 +269,108 @@ else
     FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 
+DMG_PACKAGE_FIXTURE="${TEST_TMP}/dmg-package-fixture"
+mkdir -p "${DMG_PACKAGE_FIXTURE}/scripts" "${DMG_PACKAGE_FIXTURE}/dist"
+cp scripts/release-package.sh "${DMG_PACKAGE_FIXTURE}/scripts/release-package.sh"
+printf 'original immutable dmg\n' > "${DMG_PACKAGE_FIXTURE}/dist/Loom-9.9.dmg"
+if bash "${DMG_PACKAGE_FIXTURE}/scripts/release-package.sh" 9.9 >"${TEST_TMP}/immutable-dmg.out" 2>&1; then
+    echo "Checking existing canonical DMG refusal... [FAIL]"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+elif grep -q 'Canonical DMG already exists' "${TEST_TMP}/immutable-dmg.out" && \
+     grep -q 'original immutable dmg' "${DMG_PACKAGE_FIXTURE}/dist/Loom-9.9.dmg"; then
+    echo "Checking existing canonical DMG refusal... [PASS]"
+    PASS_COUNT=$((PASS_COUNT + 1))
+else
+    echo "Checking existing canonical DMG refusal... [FAIL]"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+fi
+
 PUBLISH_FIXTURE="${TEST_TMP}/publish-fixture"
 MOCK_BIN="${TEST_TMP}/mock-bin"
-mkdir -p "${PUBLISH_FIXTURE}/scripts" "${PUBLISH_FIXTURE}/.build/Loom.app" "${PUBLISH_FIXTURE}/dist" "${MOCK_BIN}"
-cp scripts/build-app.sh "${PUBLISH_FIXTURE}/scripts/build-app.sh"
-grep -A 1 'CFBundleShortVersionString' scripts/build-app.sh > "${PUBLISH_FIXTURE}/scripts/build-app.sh"
-# Ensure the copied minimal version file remains parseable by the preflight.
-if ! grep -q '<string>' "${PUBLISH_FIXTURE}/scripts/build-app.sh"; then
-    printf '<key>CFBundleShortVersionString</key>\n<string>9.9</string>\n' > "${PUBLISH_FIXTURE}/scripts/build-app.sh"
-else
-    sed -i.bak 's/<string>[^<]*<\/string>/<string>9.9<\/string>/' "${PUBLISH_FIXTURE}/scripts/build-app.sh"
-    rm -f "${PUBLISH_FIXTURE}/scripts/build-app.sh.bak"
-fi
-printf 'mock zip\n' > "${PUBLISH_FIXTURE}/dist/Loom-9.9-macOS.zip"
-printf 'mock dmg\n' > "${PUBLISH_FIXTURE}/dist/Loom-9.9.dmg"
-ZIP_HASH="$(shasum -a 256 "${PUBLISH_FIXTURE}/dist/Loom-9.9-macOS.zip" | awk '{print $1}')"
-DMG_HASH="$(shasum -a 256 "${PUBLISH_FIXTURE}/dist/Loom-9.9.dmg" | awk '{print $1}')"
-printf '%s  Loom-9.9-macOS.zip\n%s  Loom-9.9.dmg\n' "${ZIP_HASH}" "${DMG_HASH}" > "${PUBLISH_FIXTURE}/dist/SHA256SUMS.txt"
-git init -q "${PUBLISH_FIXTURE}/repo"
+mkdir -p "${PUBLISH_FIXTURE}/repo/scripts" \
+         "${PUBLISH_FIXTURE}/repo/LoomWidget" \
+         "${PUBLISH_FIXTURE}/repo/Loom.xcodeproj" \
+         "${PUBLISH_FIXTURE}/repo/Loom/Core/Models" \
+         "${PUBLISH_FIXTURE}/repo/Resources" \
+         "${PUBLISH_FIXTURE}/repo/.build/Loom.app/Contents/PlugIns/LoomWidgetExtension.appex/Contents" \
+         "${PUBLISH_FIXTURE}/repo/dist" \
+         "${MOCK_BIN}"
+
+cat > "${PUBLISH_FIXTURE}/repo/scripts/build-app.sh" <<'FIXTURE'
+<key>CFBundleShortVersionString</key>
+<string>9.9</string>
+<key>CFBundleVersion</key>
+<string>42</string>
+<key>SUFeedURL</key>
+<string>https://chaiwithcode.github.io/Loom/appcast.xml</string>
+<key>SUPublicEDKey</key>
+<string>MOCKKEY=</string>
+FIXTURE
+cat > "${PUBLISH_FIXTURE}/repo/scripts/release-package.sh" <<'FIXTURE'
+VERSION="${1:-${VERSION:-9.9}}"
+FIXTURE
+cat > "${PUBLISH_FIXTURE}/repo/LoomWidget/Info.plist" <<'FIXTURE'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleShortVersionString</key><string>9.9</string>
+<key>CFBundleVersion</key><string>42</string>
+</dict></plist>
+FIXTURE
+cat > "${PUBLISH_FIXTURE}/repo/Resources/Info.plist" <<'FIXTURE'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>SUFeedURL</key><string>https://chaiwithcode.github.io/Loom/appcast.xml</string>
+<key>SUPublicEDKey</key><string>MOCKKEY=</string>
+</dict></plist>
+FIXTURE
+cat > "${PUBLISH_FIXTURE}/repo/Loom.xcodeproj/project.pbxproj" <<'FIXTURE'
+				CURRENT_PROJECT_VERSION = 42;
+				MARKETING_VERSION = 9.9;
+FIXTURE
+cat > "${PUBLISH_FIXTURE}/repo/Loom/Core/Models/AppVersion.swift" <<'FIXTURE'
+    public static let fallbackMarketingVersion = "9.9"
+FIXTURE
+cp "${PUBLISH_FIXTURE}/repo/LoomWidget/Info.plist" "${PUBLISH_FIXTURE}/repo/.build/Loom.app/Contents/Info.plist"
+cp "${PUBLISH_FIXTURE}/repo/LoomWidget/Info.plist" "${PUBLISH_FIXTURE}/repo/.build/Loom.app/Contents/PlugIns/LoomWidgetExtension.appex/Contents/Info.plist"
+cp scripts/release.sh "${PUBLISH_FIXTURE}/repo/scripts/release.sh"
+
+(cd "${PUBLISH_FIXTURE}/repo/.build" && ditto -c -k --keepParent Loom.app "${PUBLISH_FIXTURE}/repo/dist/Loom-9.9-macOS.zip")
+printf 'mock dmg\n' > "${PUBLISH_FIXTURE}/repo/dist/Loom-9.9.dmg"
+ZIP_HASH="$(shasum -a 256 "${PUBLISH_FIXTURE}/repo/dist/Loom-9.9-macOS.zip" | awk '{print $1}')"
+DMG_HASH="$(shasum -a 256 "${PUBLISH_FIXTURE}/repo/dist/Loom-9.9.dmg" | awk '{print $1}')"
+ZIP_SIZE="$(wc -c < "${PUBLISH_FIXTURE}/repo/dist/Loom-9.9-macOS.zip" | tr -d ' ')"
+printf '%s  Loom-9.9-macOS.zip\n%s  Loom-9.9.dmg\n' "${ZIP_HASH}" "${DMG_HASH}" > "${PUBLISH_FIXTURE}/repo/dist/SHA256SUMS.txt"
+cat > "${PUBLISH_FIXTURE}/repo/dist/appcast.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <item>
+      <enclosure url="https://github.com/chaiwithcode/Loom/releases/download/v9.9/Loom-9.9-macOS.zip"
+                 length="${ZIP_SIZE}"
+                 sparkle:version="42"
+                 sparkle:shortVersionString="9.9"
+                 sparkle:edSignature="mockEdSig==" />
+    </item>
+  </channel>
+</rss>
+EOF
+cat > "${PUBLISH_FIXTURE}/repo/dist/chaiwithcode-loom.rb" <<EOF
+cask "chaiwithcode-loom" do
+  version "9.9"
+  sha256 "${ZIP_HASH}"
+end
+EOF
+
+git -c init.defaultBranch=main init -q "${PUBLISH_FIXTURE}/repo"
 git -C "${PUBLISH_FIXTURE}/repo" config user.email probe@example.invalid
 git -C "${PUBLISH_FIXTURE}/repo" config user.name probe
 git -C "${PUBLISH_FIXTURE}/repo" remote add origin "${PUBLISH_FIXTURE}/remote.git"
 git init --bare -q "${PUBLISH_FIXTURE}/remote.git"
-mkdir -p "${PUBLISH_FIXTURE}/repo/scripts" "${PUBLISH_FIXTURE}/repo/.build/Loom.app" "${PUBLISH_FIXTURE}/repo/dist"
-cp "${PUBLISH_FIXTURE}/scripts/build-app.sh" "${PUBLISH_FIXTURE}/repo/scripts/build-app.sh"
-cp -R "${PUBLISH_FIXTURE}/.build/Loom.app" "${PUBLISH_FIXTURE}/repo/.build/"
-cp "${PUBLISH_FIXTURE}/dist/"* "${PUBLISH_FIXTURE}/repo/dist/"
-printf 'fixture\n' > "${PUBLISH_FIXTURE}/repo/fixture.txt"
 git -C "${PUBLISH_FIXTURE}/repo" add .
 git -C "${PUBLISH_FIXTURE}/repo" commit -qm fixture
-awk '/^public_release_preflight\(\) \{/{copy=1} /^# Mode 3: Publish Release/{copy=0} copy {print}' scripts/release.sh > "${PUBLISH_FIXTURE}/repo/preflight.sh"
+
 cat > "${MOCK_BIN}/codesign" <<'MOCK'
 #!/bin/sh
 case "$1" in
@@ -249,21 +389,18 @@ MOCK
 cat > "${MOCK_BIN}/gh" <<'MOCK'
 #!/bin/sh
 printf '%s\n' "$*" >> "${GH_LOG}"
+if [ "${MOCK_GH_RELEASE_EXISTS:-1}" = "1" ] && [ "$1" = release ] && [ "$2" = view ]; then
+    exit 0
+fi
+if [ "$1" = release ] && [ "$2" = view ]; then
+    exit 1
+fi
 exit 0
 MOCK
 chmod +x "${MOCK_BIN}/"*
-cat > "${PUBLISH_FIXTURE}/repo/run-preflight.sh" <<'MOCK'
-#!/bin/bash
-set -euo pipefail
-ROOT_DIR="$(pwd)"
-source ./preflight.sh
-public_release_preflight 9.9
-MOCK
-chmod +x "${PUBLISH_FIXTURE}/repo/run-preflight.sh"
-git -C "${PUBLISH_FIXTURE}/repo" add preflight.sh run-preflight.sh
-git -C "${PUBLISH_FIXTURE}/repo" commit -qm probe
-if (cd "${PUBLISH_FIXTURE}/repo" && GH_LOG="${TEST_TMP}/gh.log" PATH="${MOCK_BIN}:${PATH}" ./run-preflight.sh) >"${TEST_TMP}/publish-refusal.out" 2>&1; then
-    echo "Checking existing GitHub release refusal... [FAIL]"
+
+if (cd "${PUBLISH_FIXTURE}/repo" && MOCK_GH_RELEASE_EXISTS=1 GH_LOG="${TEST_TMP}/gh.log" PATH="${MOCK_BIN}:${PATH}" bash scripts/release.sh 9.9 --publish --yes) >"${TEST_TMP}/publish-refusal.out" 2>&1; then
+    echo "Checking existing GitHub release refusal before tag mutation... [FAIL]"
     FAIL_COUNT=$((FAIL_COUNT + 1))
 elif grep -q 'GitHub Release v9.9 already exists' "${TEST_TMP}/publish-refusal.out" && \
      [[ -z "$(git -C "${PUBLISH_FIXTURE}/repo" tag --list)" ]] && \
@@ -272,6 +409,36 @@ elif grep -q 'GitHub Release v9.9 already exists' "${TEST_TMP}/publish-refusal.o
     PASS_COUNT=$((PASS_COUNT + 1))
 else
     echo "Checking existing GitHub release refusal before tag mutation... [FAIL]"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+fi
+
+# Dry-run on non-main branch should warn (not abort on branch), validate artifacts, and perform zero mutations.
+git -C "${PUBLISH_FIXTURE}/repo" checkout -q -b release/v9.9
+: > "${TEST_TMP}/gh-dryrun.log"
+if (cd "${PUBLISH_FIXTURE}/repo" && MOCK_GH_RELEASE_EXISTS=0 GH_LOG="${TEST_TMP}/gh-dryrun.log" PATH="${MOCK_BIN}:${PATH}" bash scripts/release.sh 9.9 --publish --dry-run) >"${TEST_TMP}/publish-dryrun.out" 2>&1 && \
+   grep -q '\[WARN\] Dry-run is running on branch' "${TEST_TMP}/publish-dryrun.out" && \
+   grep -q 'DRY-RUN: Preflight and checksum validation PASSED' "${TEST_TMP}/publish-dryrun.out" && \
+   [[ -z "$(git -C "${PUBLISH_FIXTURE}/repo" tag --list)" ]] && \
+   [[ -z "$(git --git-dir="${PUBLISH_FIXTURE}/remote.git" show-ref)" ]] && \
+   ! grep -Eq '^release create|^workflow run' "${TEST_TMP}/gh-dryrun.log"; then
+    echo "Checking --publish --dry-run performs zero mutations... [PASS]"
+    PASS_COUNT=$((PASS_COUNT + 1))
+else
+    echo "Checking --publish --dry-run performs zero mutations... [FAIL]"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+fi
+
+# --resume-post-release must fail cleanly if remote GitHub Release does not exist.
+: > "${TEST_TMP}/gh-resume.log"
+if (cd "${PUBLISH_FIXTURE}/repo" && MOCK_GH_RELEASE_EXISTS=0 GH_LOG="${TEST_TMP}/gh-resume.log" PATH="${MOCK_BIN}:${PATH}" bash scripts/release.sh 9.9 --resume-post-release --yes) >"${TEST_TMP}/resume-missing.out" 2>&1; then
+    echo "Checking --resume-post-release rejects missing remote release... [FAIL]"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+elif grep -q 'Remote GitHub Release v9.9 does not exist' "${TEST_TMP}/resume-missing.out" && \
+     ! grep -Eq '^workflow run' "${TEST_TMP}/gh-resume.log"; then
+    echo "Checking --resume-post-release rejects missing remote release... [PASS]"
+    PASS_COUNT=$((PASS_COUNT + 1))
+else
+    echo "Checking --resume-post-release rejects missing remote release... [FAIL]"
     FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 

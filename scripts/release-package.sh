@@ -37,6 +37,12 @@ if [[ -e "${CANONICAL_ZIP}" ]]; then
     exit 1
 fi
 
+if [[ -e "${CANONICAL_DMG}" ]]; then
+    echo "ERROR: Canonical DMG already exists: ${CANONICAL_DMG}" >&2
+    echo "Refusing to replace an immutable versioned artifact." >&2
+    exit 1
+fi
+
 mkdir -p "${DIST_DIR}"
 
 if [[ ! -f "${DIST_DIR}/RELEASE_NOTES_v${VERSION}.md" && -f "${ROOT_DIR}/docs/RELEASE_NOTES_v${VERSION}.md" ]]; then
@@ -128,6 +134,7 @@ echo "==> Step 5: Creating canonical release artifact: ${CANONICAL_ZIP}..."
 TMP_FINAL_ZIP="$(mktemp "${DIST_DIR}/.Loom-${VERSION}-macOS-$$.tmp.zip")"
 ditto -c -k --keepParent "${APP_BUNDLE}" "${TMP_FINAL_ZIP}"
 mv -f "${TMP_FINAL_ZIP}" "${CANONICAL_ZIP}"
+chmod 0644 "${CANONICAL_ZIP}"
 
 ZIP_SHA=$(shasum -a 256 "${CANONICAL_ZIP}" | awk '{print $1}')
 echo "${ZIP_SHA}  Loom-${VERSION}-macOS.zip" > "${CANONICAL_SHA}"
