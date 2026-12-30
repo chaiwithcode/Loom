@@ -283,7 +283,7 @@ final class ClaudeProviderTests: XCTestCase {
         let transcript = ClaudeTranscriptInfo(
             url: transcriptURL,
             sessionID: "session-uuid-1",
-            modifiedAt: now.addingTimeInterval(-10)
+            modifiedAt: now
         )
         let tail = ClaudeTranscriptTail(toolName: "Bash", toolCommand: "swift test")
 
@@ -570,7 +570,14 @@ final class ClaudeProviderTests: XCTestCase {
 
     func testLiveSystemDiscoveryRejectsFalsePositives() async throws {
         let discoverer = DefaultClaudeProcessDiscoverer()
-        let (processes, _) = try await discoverer.discoverProcesses()
+        let processes: [AgentProcess]
+        do {
+            (processes, _) = try await discoverer.discoverProcesses()
+        } catch let posixError as POSIXError where posixError.code == .EPERM {
+            throw XCTSkip("Sandbox blocked /bin/ps with EPERM")
+        } catch let nsError as NSError where nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EPERM) {
+            throw XCTSkip("Sandbox blocked /bin/ps with EPERM")
+        }
 
         // Ensure Python or agy running user prompts containing 'claude' are never matched
         for p in processes {
@@ -789,7 +796,7 @@ final class ClaudeProviderTests: XCTestCase {
         let candidateTranscript = ClaudeTranscriptInfo(url: candidateURL, sessionID: "candidate-time", modifiedAt: now.addingTimeInterval(-5))
 
         let openFDURL = URL(fileURLWithPath: "/tmp/open-fd-uuid.jsonl")
-        let openFDTranscript = ClaudeTranscriptInfo(url: openFDURL, sessionID: "open-fd-uuid", modifiedAt: now.addingTimeInterval(-15))
+        let openFDTranscript = ClaudeTranscriptInfo(url: openFDURL, sessionID: "open-fd-uuid", modifiedAt: now)
         let openFDTail = ClaudeTranscriptTail(toolName: "FileEdit", toolTarget: "README.md")
 
         let mockProcessDiscoverer = MockClaudeProcessDiscoverer(processes: [process], tree: tree)

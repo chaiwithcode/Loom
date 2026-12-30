@@ -20,7 +20,7 @@ public actor SharedCLIDiscoveryCache {
         public let antigravityStatuses: [AgentSessionStatus]
     }
 
-    private let scanner = ProcessTreeScanner()
+    private let snapshotCache: any ProcessSnapshotProviding
     private let t3Detector = T3CodeDetector()
     private let codexDetector = CodexCLIDetector()
     private let claudeDetector = ClaudeCodeDetector()
@@ -30,7 +30,9 @@ public actor SharedCLIDiscoveryCache {
     private var inFlightTask: Task<Snapshot, Never>?
     private let cacheTTL: TimeInterval = 1.5
 
-    public init() {}
+    public init(snapshotCache: any ProcessSnapshotProviding = SharedProcessSnapshotCache.shared) {
+        self.snapshotCache = snapshotCache
+    }
 
     public func snapshot(forceRefresh: Bool = false) async -> Snapshot {
         if !forceRefresh,
@@ -43,8 +45,8 @@ public actor SharedCLIDiscoveryCache {
             return await existingTask.value
         }
 
-        let task = Task<Snapshot, Never> { [scanner, t3Detector, codexDetector, claudeDetector, agyDetector] in
-            let table = scanner.scanProcessTable()
+        let task = Task<Snapshot, Never> { [snapshotCache, t3Detector, codexDetector, claudeDetector, agyDetector] in
+            let table = (try? await snapshotCache.snapshot(forceRefresh: forceRefresh).monitoredProcesses) ?? [:]
             let t3Result = await t3Detector.detect(processTable: table)
             let rootT3PIDs = t3Result.rootT3PIDs
 
@@ -93,7 +95,8 @@ public actor SharedCLIDiscoveryCache {
         _ status: AgentSessionStatus,
         providerID: ProviderID,
         orchestratedChildren: [AgentSessionStatus] = [],
-        diagnostics: ProviderDiscoveryDiagnostics? = nil
+        diagnostics: ProviderDiscoveryDiagnostics? = nil,
+        processTable: [pid_t: MonitoredProcess] = [:]
     ) -> AgentSession {
         let mappedState = mapState(status.state)
 
@@ -153,14 +156,18 @@ public actor SharedCLIDiscoveryCache {
 
         var processes: [AgentProcess] = []
         if mappedState != .finished, let pid = status.pid {
+            let tableProc = processTable[pid]
+            let executable = (tableProc?.executablePath.isEmpty == false ? tableProc?.executablePath : nil)
+                ?? (tableProc?.name.isEmpty == false ? tableProc?.name : nil)
+                ?? providerID.rawValue
             processes.append(
                 AgentProcess(
                     pid: pid,
-                    parentPID: status.parentT3PID,
-                    executable: providerID.rawValue,
-                    commandLine: providerID.rawValue,
+                    parentPID: status.parentT3PID ?? tableProc?.ppid,
+                    executable: executable,
+                    commandLine: executable,
                     workingDirectory: projectURL,
-                    startedAt: nil,
+                    startedAt: status.startedAt ?? tableProc?.startedAt,
                     provider: providerID,
                     hostApp: host,
                     sessionIDToken: status.id
@@ -171,15 +178,27 @@ public actor SharedCLIDiscoveryCache {
         if mappedState != .finished {
             for child in orchestratedChildren {
                 if let cpid = child.pid {
+                    let childProviderID: ProviderID = {
+                        switch child.provider {
+                        case .codex: return .codex
+                        case .claudeCode: return .claude
+                        case .antigravity: return .antigravity
+                        case .t3Code: return .t3Code
+                        }
+                    }()
+                    let tableProc = processTable[cpid]
+                    let executable = (tableProc?.executablePath.isEmpty == false ? tableProc?.executablePath : nil)
+                        ?? (tableProc?.name.isEmpty == false ? tableProc?.name : nil)
+                        ?? childProviderID.rawValue
                     processes.append(
                         AgentProcess(
                             pid: cpid,
-                            parentPID: child.parentT3PID ?? status.pid,
-                            executable: child.provider.rawValue,
-                            commandLine: child.provider.rawValue,
+                            parentPID: child.parentT3PID ?? tableProc?.ppid ?? status.pid,
+                            executable: executable,
+                            commandLine: executable,
                             workingDirectory: child.workspacePath.map { URL(fileURLWithPath: $0) },
-                            startedAt: nil,
-                            provider: providerID,
+                            startedAt: child.startedAt ?? tableProc?.startedAt,
+                            provider: childProviderID,
                             hostApp: .custom("T3 Code"),
                             sessionIDToken: child.id
                         )
@@ -211,7 +230,7 @@ public actor SharedCLIDiscoveryCache {
             projectName: projectName,
             projectPath: projectURL,
             state: mappedState,
-            startedAt: nil,
+            startedAt: status.startedAt,
             lastActivityAt: status.lastUpdated,
             branch: status.gitBranch,
             summary: summaryText,
@@ -227,24 +246,29 @@ public actor SharedCLIDiscoveryCache {
     // MARK: - Standalone CLI Enrichment
 
     private static let syntheticIDPrefixes = ["codex-pid-", "claude-pid-", "agy-pid-", "pid-"]
+    private static let syntheticPIDScopedPrefixes = ["claude-", "codex-", "antigravity-", "t3-child-"]
 
-    private static func isSyntheticSessionID(_ id: String?) -> Bool {
+    public static func isSyntheticSessionID(_ id: String?) -> Bool {
         guard let trimmed = id?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return true
         }
-        return syntheticIDPrefixes.contains { trimmed.hasPrefix($0) }
+        if syntheticIDPrefixes.contains(where: { trimmed.hasPrefix($0) }) {
+            return true
+        }
+        for prefix in syntheticPIDScopedPrefixes where trimmed.hasPrefix(prefix) {
+            let suffix = String(trimmed.dropFirst(prefix.count))
+            if suffix.isEmpty || suffix.allSatisfy(\.isNumber) || syntheticIDPrefixes.contains(where: { suffix.hasPrefix($0) }) {
+                return true
+            }
+            if prefix == "t3-child-" && isSyntheticSessionID(suffix) {
+                return true
+            }
+        }
+        return false
     }
 
     private static func normalizedWorkspacePath(_ path: String?) -> String? {
-        guard let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
-            return nil
-        }
-        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
-        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
-        guard normalized != "/" && normalized != homePath else {
-            return nil
-        }
-        return normalized
+        WorkspaceKey.normalize(path, excludingHome: true)
     }
 
     private static func hasStartTimeConflict(session: AgentSession, status: AgentSessionStatus) -> Bool {
@@ -261,9 +285,19 @@ public actor SharedCLIDiscoveryCache {
         return abs(sessionStart.timeIntervalSince(statusStart)) > 2.0
     }
 
+    private static func allPIDs(of session: AgentSession) -> Set<Int> {
+        var pids = Set(session.associatedProcesses.map { Int($0.pid) })
+        if let primary = session.pid {
+            pids.insert(primary)
+        }
+        return pids
+    }
+
     private static func hasPIDConflict(session: AgentSession, status: AgentSessionStatus) -> Bool {
-        guard let sp = status.pid.map(Int.init), let ep = session.pid else { return false }
-        return sp != ep
+        guard let sp = status.pid.map(Int.init) else { return false }
+        let sessionPIDs = allPIDs(of: session)
+        guard !sessionPIDs.isEmpty else { return false }
+        return !sessionPIDs.contains(sp)
     }
 
     private static func hasSessionIDConflict(session: AgentSession, status: AgentSessionStatus) -> Bool {
@@ -287,16 +321,16 @@ public actor SharedCLIDiscoveryCache {
     }
 
     private static func isExactPIDMatch(session: AgentSession, status: AgentSessionStatus) -> Bool {
-        guard let sp = status.pid.map(Int.init), let ep = session.pid, sp == ep else { return false }
+        guard let sp = status.pid.map(Int.init), allPIDs(of: session).contains(sp) else { return false }
         guard !hasStartTimeConflict(session: session, status: status) else { return false }
         guard !hasSessionIDConflict(session: session, status: status) else { return false }
         return true
     }
 
     /// Enriches discovered provider sessions with standalone CLI statuses using strict correlation:
-    /// 1. Ignores inactive and T3-orchestrated statuses (and any PID belonging to T3).
+    /// 1. Ignores inactive and T3-orchestrated statuses (and any PID belonging to T3, including tree descendants).
     /// 2. Matches by unique exact session ID first (guarding PID and start-time conflicts).
-    /// 3. Matches by unique exact PID second (guarding start-time and session-ID conflicts).
+    /// 3. Matches by unique exact PID second (checking both session.pid and associatedProcesses PIDs).
     /// 4. Falls back to workspace path ONLY when neither has conflicting PID/session ID
     ///    and exactly one unmatched session and one unmatched status share that non-root/non-home path.
     /// 5. Optionally appends unmatched live standalone CLI sessions (e.g. Codex CLI not yet in primary discoverer).
@@ -305,17 +339,28 @@ public actor SharedCLIDiscoveryCache {
         with cliStatuses: [AgentSessionStatus],
         providerID: ProviderID,
         includeModelInSummary: Bool,
-        appendUnmatchedLiveCLI: Bool
+        appendUnmatchedLiveCLI: Bool,
+        processTable: [pid_t: MonitoredProcess] = [:],
+        t3RootPIDs: Set<pid_t> = []
     ) -> [AgentSession] {
-        let t3ChildPIDs = Set(
+        var t3ChildPIDs = Set(
             cliStatuses
-                .filter { $0.surface == .t3Orchestrated }
+                .filter { $0.surface == .t3Orchestrated && $0.state != .inactive }
                 .compactMap { $0.pid.map(Int.init) }
         )
 
+        if !t3RootPIDs.isEmpty && !processTable.isEmpty {
+            for (pid, _) in processTable {
+                if ProcessTreeScanner.findAncestor(of: pid, in: processTable, matching: t3RootPIDs) != nil {
+                    t3ChildPIDs.insert(Int(pid))
+                }
+            }
+        }
+
         var sessions = initialSessions.filter { session in
-            guard let pid = session.pid else { return true }
-            return !t3ChildPIDs.contains(pid)
+            let sessionPIDs = allPIDs(of: session)
+            guard !sessionPIDs.isEmpty else { return true }
+            return sessionPIDs.isDisjoint(with: t3ChildPIDs)
         }
 
         let standaloneStatuses = cliStatuses.filter { status in
@@ -335,10 +380,18 @@ public actor SharedCLIDiscoveryCache {
             let existing = sessions[sessionIndex]
             var extraSummary: [String] = []
             if includeModelInSummary, let model = status.modelName, !model.isEmpty {
-                extraSummary.append(model)
+                let alreadyHasModel = existing.summary?.contains(model) ?? false
+                if !alreadyHasModel {
+                    extraSummary.append(model)
+                }
             }
             if let usage = status.tokenUsage, usage.totalTokens > 0 {
-                extraSummary.append(formatTokens(usage.totalTokens))
+                let formatted = formatTokens(usage.totalTokens)
+                let alreadyHasTokens = existing.discoveryEvidence.contains(where: { $0.hasPrefix("Tokens:") })
+                    || (existing.summary?.contains(formatted) ?? false)
+                if !alreadyHasTokens {
+                    extraSummary.append(formatted)
+                }
             }
 
             let newSummary: String?
@@ -351,9 +404,10 @@ public actor SharedCLIDiscoveryCache {
 
             var newEvidence = existing.discoveryEvidence
             if let usage = status.tokenUsage, usage.totalTokens > 0 {
-                newEvidence.append(
-                    "Tokens: \(formatTokens(usage.totalTokens)) (in: \(usage.inputTokens), cached: \(usage.cachedInputTokens), out: \(usage.outputTokens))"
-                )
+                let tokenEvidence = "Tokens: \(formatTokens(usage.totalTokens)) (in: \(usage.inputTokens), cached: \(usage.cachedInputTokens), out: \(usage.outputTokens))"
+                if !newEvidence.contains(where: { $0.hasPrefix("Tokens:") }) {
+                    newEvidence.append(tokenEvidence)
+                }
             }
 
             sessions[sessionIndex] = AgentSession(
@@ -441,14 +495,14 @@ public actor SharedCLIDiscoveryCache {
 
         // Pass 4: Optionally append distinct unmatched live CLI sessions
         if appendUnmatchedLiveCLI {
-            var existingPIDs = Set(sessions.compactMap(\.pid))
+            var existingPIDs = Set(sessions.flatMap { allPIDs(of: $0) })
             var existingIDs = Set(sessions.map(\.id))
             for (stIdx, status) in standaloneStatuses.enumerated() where !matchedStatusIndices.contains(stIdx) {
                 guard let spid = status.pid.map(Int.init) else { continue }
                 guard !existingPIDs.contains(spid), !existingIDs.contains(status.id) else { continue }
                 existingPIDs.insert(spid)
                 existingIDs.insert(status.id)
-                sessions.append(toAgentSession(status, providerID: providerID))
+                sessions.append(toAgentSession(status, providerID: providerID, processTable: processTable))
             }
         }
 

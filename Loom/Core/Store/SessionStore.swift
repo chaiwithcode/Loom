@@ -70,11 +70,13 @@ public struct ProviderSnapshot: Identifiable, Hashable, Equatable, Sendable {
 
     public var hasWarning: Bool {
         guard isEnabled else { return false }
+        let metadataUnavailable = diagnostics?.metadataStatus == .unavailable
         if providerID == .antigravity && usage == nil && Self.isAntigravityNotRunningMessage(usageErrorMessage) {
-            return errorMessage != nil || !availability.isAvailable
+            return errorMessage != nil || !availability.isAvailable || metadataUnavailable
         }
         return errorMessage != nil ||
         !availability.isAvailable ||
+        metadataUnavailable ||
         usageErrorMessage != nil ||
         (usage?.isStale ?? false) ||
         usage?.errorMessage != nil
@@ -115,8 +117,9 @@ public struct ProjectGroup: Identifiable, Equatable, Sendable {
         var nilPathGroups: [ProjectGroup] = []
 
         for session in sessions {
-            if let path = session.projectPath {
-                let normalizedPath = path.standardizedFileURL.path
+            if let path = session.projectPath,
+               let normalizedPath = WorkspaceKey.normalize(url: path, excludingHome: false) {
+                let normalizedURL = URL(fileURLWithPath: normalizedPath)
                 let key = "path:\(normalizedPath)"
                 if var existing = groupsByPath[key] {
                     existing.sessions.append(session)
@@ -126,9 +129,9 @@ public struct ProjectGroup: Identifiable, Equatable, Sendable {
                     }
                     groupsByPath[key] = existing
                 } else {
-                    let rawName = session.projectName ?? path.lastPathComponent
+                    let rawName = session.projectName ?? normalizedURL.lastPathComponent
                     let finalName = rawName.isEmpty ? "Untitled Project" : rawName
-                    groupsByPath[key] = (name: finalName, path: path.standardizedFileURL, sessions: [session])
+                    groupsByPath[key] = (name: finalName, path: normalizedURL, sessions: [session])
                     pathGroupOrder.append(key)
                 }
             } else {
@@ -317,6 +320,8 @@ public final class SessionStore {
 
     private var needsSubsequentLivenessRefresh: Bool = false
     private var needsSubsequentQuotaRefresh: Bool = false
+    internal var lastPublishedWidgetSnapshot: LoomWidgetSnapshot? = nil
+    internal var lastPublishedWidgetSnapshotURL: URL? = nil
 
     @ObservationIgnored
     nonisolated(unsafe) private var wakeObserver: (any NSObjectProtocol)?
@@ -456,6 +461,7 @@ public final class SessionStore {
                 providerSnapshots[index].availability = .unavailable(reason: "Monitoring disabled")
                 providerSnapshots[index].diagnostics = nil
                 providerSnapshots[index].waitingObservedSince = [:]
+                transitionDetector.removeProvider(id)
             } else if isNowEnabled && !wasEnabled {
                 // Newly re-enabled: increment generation, mark unknown, queue refresh
                 providerGenerations[id, default: 0] += 1
@@ -747,8 +753,12 @@ public final class SessionStore {
 
                 if result.isCancelled {
                     cancelledProviders.insert(result.providerID)
-                } else if result.sessionError != nil {
-                    failedProviders.insert(result.providerID)
+                } else if result.sessionError != nil || !result.availability.isAvailable {
+                    if case .unknown = result.availability, result.sessionError == nil {
+                        // Unknown initial availability is not a failure
+                    } else {
+                        failedProviders.insert(result.providerID)
+                    }
                 }
 
                 self.applyLivenessResult(result)
@@ -761,18 +771,22 @@ public final class SessionStore {
                 self.settings?.recordDiscoveredSessions(current.map(\.id))
             }
 
-            // Evaluate state transitions and route to onMonitoringEvent hook
-            let events = self.transitionDetector.detectTransitions(
-                currentSessions: current,
-                failedProviders: failedProviders,
-                cancelledProviders: cancelledProviders
-            )
-            for event in events {
-                self.onMonitoringEvent?(event)
+            if !self.fixture.isDemo {
+                let observedNow = nowProvider()
+                // Evaluate state transitions once and route to onMonitoringEvent hook
+                let events = self.transitionDetector.detectTransitions(
+                    currentSessions: current,
+                    failedProviders: failedProviders,
+                    cancelledProviders: cancelledProviders,
+                    observedAt: observedNow
+                )
+                for event in events {
+                    self.onMonitoringEvent?(event)
+                }
             }
         }
 
-        lastLivenessRefreshedAt = Date()
+        lastLivenessRefreshedAt = nowProvider()
         publishWidgetSnapshot()
     }
 
@@ -889,7 +903,7 @@ public final class SessionStore {
             }
         }
 
-        lastQuotaRefreshedAt = Date()
+        lastQuotaRefreshedAt = nowProvider()
         publishWidgetSnapshot()
     }
 
@@ -904,6 +918,17 @@ public final class SessionStore {
         snapshot.diagnostics = (result.isCancelled || result.sessionError != nil)
             ? (result.diagnostics ?? snapshot.diagnostics)
             : (result.diagnostics ?? result.sessions.first?.diagnostics)
+        if !result.isCancelled, let existingDiag = snapshot.diagnostics, existingDiag.lastDiscoveryAt == nil {
+            snapshot.diagnostics = ProviderDiscoveryDiagnostics(
+                processesDetected: existingDiag.processesDetected,
+                logicalSessions: existingDiag.logicalSessions,
+                workspacesResolved: existingDiag.workspacesResolved,
+                metadataStatus: existingDiag.metadataStatus,
+                metadataError: existingDiag.metadataError,
+                discoveryDuration: existingDiag.discoveryDuration,
+                lastDiscoveryAt: nowProvider()
+            )
+        }
         snapshot.isRefreshing = false
 
         if result.isCancelled {
@@ -953,7 +978,7 @@ public final class SessionStore {
                             projectPath: s.projectPath,
                             state: .idle,
                             startedAt: s.startedAt,
-                            lastActivityAt: Date(),
+                            lastActivityAt: s.lastActivityAt,
                             branch: s.branch,
                             summary: reason,
                             pid: s.pid,
@@ -999,9 +1024,11 @@ public final class SessionStore {
             snapshot.usage = newUsage.withObservedPacing(comparedTo: snapshot.usage)
             snapshot.usageErrorMessage = nil
 
-            let events = quotaEvaluator.evaluate(snapshot: newUsage)
-            for event in events {
-                onMonitoringEvent?(event)
+            if !fixture.isDemo {
+                let events = quotaEvaluator.evaluate(snapshot: newUsage)
+                for event in events {
+                    onMonitoringEvent?(event)
+                }
             }
         } else if let prevUsage = snapshot.usage {
             let reason = result.usageError ?? "Usage data unavailable"
@@ -1018,7 +1045,7 @@ public final class SessionStore {
     /// Measures and updates local agent storage overview asynchronously on a utility task.
     public func refreshStorage(force: Bool = false) async {
         if isStorageScanning && !force { return }
-        if !force, let lastScanned = storageOverview?.scannedAt, Date().timeIntervalSince(lastScanned) < 30 {
+        if !force, let lastScanned = storageOverview?.scannedAt, nowProvider().timeIntervalSince(lastScanned) < 30 {
             return
         }
 

@@ -106,9 +106,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.2.1</string>
+    <string>2.3.0</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>9</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -138,6 +138,55 @@ EOF
 
 echo "==> Validating Info.plist..."
 plutil -lint "${CONTENTS_DIR}/Info.plist"
+
+assert_arm64_binary() {
+    local binary="$1"
+    local label="$2"
+    if [[ ! -f "${binary}" ]]; then
+        echo "Error: ${label} binary not found at ${binary}" >&2
+        exit 1
+    fi
+    local archs=""
+    if command -v lipo >/dev/null 2>&1; then
+        archs="$(lipo -archs "${binary}" 2>/dev/null || true)"
+    fi
+    if [[ -n "${archs}" ]]; then
+        if ! grep -qw 'arm64' <<<"${archs}"; then
+            echo "Error: ${label} binary is missing arm64 architecture (found: ${archs})." >&2
+            exit 1
+        fi
+    elif command -v file >/dev/null 2>&1; then
+        local file_info
+        file_info="$(file "${binary}" 2>/dev/null || true)"
+        if ! grep -q 'arm64' <<<"${file_info}"; then
+            echo "Error: ${label} binary is missing arm64 architecture (file: ${file_info})." >&2
+            exit 1
+        fi
+    else
+        echo "Error: Neither 'lipo' nor 'file' is available to verify arm64 architecture for ${label}." >&2
+        exit 1
+    fi
+    echo "    Verified ${label} architecture includes arm64"
+}
+
+echo "==> Verifying architecture and embedded widget version parity..."
+assert_arm64_binary "${MACOS_DIR}/Loom" "Loom"
+assert_arm64_binary "${WIDGET_APPEX}/Contents/MacOS/LoomWidgetExtension" "LoomWidgetExtension"
+
+WIDGET_PLIST="${WIDGET_APPEX}/Contents/Info.plist"
+if [[ ! -f "${WIDGET_PLIST}" ]]; then
+    echo "Error: Embedded widget Info.plist not found at ${WIDGET_PLIST}" >&2
+    exit 1
+fi
+APP_SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${CONTENTS_DIR}/Info.plist")"
+APP_BUILD_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${CONTENTS_DIR}/Info.plist")"
+WIDGET_SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${WIDGET_PLIST}")"
+WIDGET_BUILD_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${WIDGET_PLIST}")"
+if [[ "${WIDGET_SHORT_VER}" != "${APP_SHORT_VER}" || "${WIDGET_BUILD_VER}" != "${APP_BUILD_VER}" ]]; then
+    echo "Error: Embedded LoomWidgetExtension version (${WIDGET_SHORT_VER} / build ${WIDGET_BUILD_VER}) does not match Loom.app (${APP_SHORT_VER} / build ${APP_BUILD_VER})." >&2
+    exit 1
+fi
+echo "    Verified LoomWidgetExtension version parity: ${WIDGET_SHORT_VER} (build ${WIDGET_BUILD_VER})"
 
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
 if [[ -z "${SIGNING_IDENTITY}" ]]; then

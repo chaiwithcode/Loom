@@ -105,7 +105,7 @@ public struct DiagnosticsDisclosureView: View {
         VStack(alignment: .leading, spacing: 4) {
             metricRow("Processes detected", value: "\(procCount)")
             metricRow("Logical sessions", value: "\(sessionCount)")
-            metricRow("Workspace resolution", value: "\(resolved)/\(max(sessionCount, 1)) resolved")
+            metricRow("Workspace resolution", value: ProviderDiscoveryDiagnostics.workspaceResolutionText(resolved: resolved, sessionCount: sessionCount))
 
             if let status = diag?.metadataStatus {
                 metricRow("Metadata status", value: status.rawValue.capitalized)
@@ -116,6 +116,10 @@ public struct DiagnosticsDisclosureView: View {
     @ViewBuilder
     private var timestampsSection: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if let lastDiscovery = snapshot.diagnostics?.lastDiscoveryAt {
+                metricRow("Last discovery", value: formatTimestamp(lastDiscovery))
+            }
+
             if let dur = snapshot.diagnostics?.discoveryDurationMsFormatted {
                 metricRow("Discovery latency", value: dur)
             }

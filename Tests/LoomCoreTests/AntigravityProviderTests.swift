@@ -101,7 +101,7 @@ final class AntigravityProviderTests: XCTestCase {
     func testAntigravityProcessCommandMatching() {
         // Positive matches
         XCTAssertTrue(AntigravityParser.isAntigravityProcessCommand("/Applications/Antigravity.app/Contents/MacOS/Antigravity"))
-        XCTAssertTrue(AntigravityParser.isAntigravityProcessCommand("/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper --type=renderer"))
+        XCTAssertFalse(AntigravityParser.isAntigravityProcessCommand("/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper --type=renderer"))
         XCTAssertTrue(AntigravityParser.isAntigravityProcessCommand("/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity --subclient_type hub"))
         XCTAssertTrue(AntigravityParser.isAntigravityProcessCommand("/Users/developer/.gemini/bin/agy --hub --hub-port=52663 --app_data_dir=antigravity"))
         XCTAssertTrue(AntigravityParser.isAntigravityProcessCommand("agy --conversation 0b3caa3f-bf06-4f59-a41b-9c7aa8c4aa9a"))

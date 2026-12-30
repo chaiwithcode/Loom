@@ -32,10 +32,17 @@ extension LoomWidgetSnapshot {
                 healthStr = "disabled"
                 isDegradedOrUnavailable = false
             } else {
-                isDegradedOrUnavailable = !snapshot.availability.isAvailable || snapshot.errorMessage != nil
+                let metadataUnavailable = snapshot.diagnostics?.metadataStatus == .unavailable
+                isDegradedOrUnavailable = !snapshot.availability.isAvailable || snapshot.errorMessage != nil || metadataUnavailable
                 switch snapshot.availability {
                 case .available:
-                    healthStr = snapshot.errorMessage != nil ? "error" : "available"
+                    if snapshot.errorMessage != nil {
+                        healthStr = "error"
+                    } else if metadataUnavailable {
+                        healthStr = "degraded"
+                    } else {
+                        healthStr = "available"
+                    }
                 case .degraded:
                     healthStr = "degraded"
                 case .unavailable:
@@ -224,6 +231,16 @@ extension LoomWidgetSnapshot {
             statusMessage: status
         )
     }
+    /// Compares semantic widget content ignoring the publication timestamp so unchanged
+    /// refreshes do not trigger unnecessary WidgetKit timeline reloads.
+    public func hasSameContent(as other: LoomWidgetSnapshot) -> Bool {
+        schemaVersion == other.schemaVersion
+            && activeSessionCount == other.activeSessionCount
+            && attentionSessionCount == other.attentionSessionCount
+            && totalSessionCount == other.totalSessionCount
+            && providerSummaries == other.providerSummaries
+            && statusMessage == other.statusMessage
+    }
 }
 
 extension SessionStore {
@@ -232,7 +249,19 @@ extension SessionStore {
     @discardableResult
     public func publishWidgetSnapshot(to appGroup: SharedAppGroup = .shared) -> Bool {
         let snapshot = LoomWidgetSnapshot.make(from: self)
+        let targetURL = appGroup.snapshotFileURL
+        if let previous = lastPublishedWidgetSnapshot,
+           let targetURL,
+           lastPublishedWidgetSnapshotURL == targetURL,
+           FileManager.default.fileExists(atPath: targetURL.path),
+           previous.hasSameContent(as: snapshot) {
+            return true
+        }
         let success = appGroup.writeSnapshot(snapshot)
+        if success {
+            lastPublishedWidgetSnapshot = snapshot
+            lastPublishedWidgetSnapshotURL = targetURL
+        }
         #if canImport(WidgetKit)
         if Bundle.main.bundleIdentifier == "com.chaiwithcode.loom" {
             WidgetCenter.shared.reloadAllTimelines()

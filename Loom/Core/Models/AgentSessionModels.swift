@@ -64,7 +64,7 @@ public struct AgentSessionStatus: Identifiable, Sendable, Equatable {
     public let modelName: String?
     public let state: AgentRunState
     public let tokenUsage: TokenUsageSnapshot?
-    public let lastUpdated: Date
+    public let lastUpdated: Date?
     public let startedAt: Date?
 
     public init(
@@ -79,7 +79,7 @@ public struct AgentSessionStatus: Identifiable, Sendable, Equatable {
         modelName: String? = nil,
         state: AgentRunState,
         tokenUsage: TokenUsageSnapshot? = nil,
-        lastUpdated: Date = Date(),
+        lastUpdated: Date? = nil,
         startedAt: Date? = nil
     ) {
         self.id = id

@@ -153,10 +153,13 @@ struct LoomApp: App {
         let fixture = DemoFixture.resolve()
         let providers = fixture.makeProviders()
         let initialSettings = LoomSettings()
+        let coordinator = NotificationCoordinator.shared
         let initialStore = SessionStore(
             providers: providers,
             fixture: fixture,
-            enabledProviderIDs: initialSettings.enabledProviderIDs
+            enabledProviderIDs: initialSettings.enabledProviderIDs,
+            transitionDetector: coordinator.transitionDetector,
+            quotaEvaluator: coordinator.quotaEvaluator
         )
         initialStore.settings = initialSettings
         initialStore.startPeriodicRefresh(interval: TimeInterval(initialSettings.refreshIntervalSeconds))
@@ -175,7 +178,6 @@ struct LoomApp: App {
             }
         }
 
-        let coordinator = NotificationCoordinator.shared
         coordinator.configure(settings: initialSettings, store: initialStore)
         coordinator.onDeepLink = { payload in
             DockController.shared.handleNotificationDeepLink(payload)

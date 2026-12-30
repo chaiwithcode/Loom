@@ -5,6 +5,21 @@ All notable changes to Loom are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-30
+
+### Added
+- **Shared Libproc Process Snapshot Cache**: Added `ProcessTableSnapshot`, `ProcessSnapshotProviding`, and `SharedProcessSnapshotCache` (1.5s TTL, coalesced single-flight scans) using Darwin `proc_listallpids` / `proc_pidinfo` / `KERN_PROCARGS2` / `PROC_PIDVNODEPATHINFO`, eliminating redundant `/bin/ps` and `lsof -d cwd` subprocesses per 5s refresh cycle.
+- **Unified `WorkspaceKey` Normalization**: Single canonical path normalizer across detectors, `SharedCLIDiscoveryCache`, `T3CodeProvider`, `WorkspaceResolver`, and `ProjectGroup` (trimming, `~` expansion, symlink resolution, root/home policies).
+- **Resilient Local Release Tooling**: Added `--publish --dry-run`, `--resume-post-release`, `main`-only publishing gate, `arm64`/widget version parity checks, archived ZIP bundle verification, `appcast.xml`/cask validation, `CANONICAL_DMG` overwrite protection, `chmod 0644` ZIP mode, and immutable tracked `homebrew-tap/` handling.
+- **Diagnostics & Safe Privacy Evidence**: Added `AllProvidersDiagnosticsDisclosure` in "All" mode, `lastDiscoveryAt` on `ProviderDiscoveryDiagnostics`, `0/0 resolved` display when empty, and allowlisted non-path lifecycle evidence bullets when **Hide project paths** is enabled.
+
+### Fixed
+- **Double-Counting & Phantom Process Filtering**: Stopped `CodexProvider` from re-injecting unfiltered `CodexCLIDetector` results (`appendUnmatchedLiveCLI: false`); fixed `CodexParser` node/deno/bun helper & `app-server` bypasses; rejected `daemon`/`server`/`mcp` on role tokens only; stopped `AntigravityProvider` from attaching all running processes to every DB session; matched `agy_acp_server` / `agy_*` in `AntigravityCLIDetector`; excluded active T3-orchestrated child PIDs (including `associatedProcesses`) across providers.
+- **PID Reuse, Lifecycle Truthfulness & Error Safety**: Propagated `startedAt` and true child `ProviderID` in `SharedCLIDiscoveryCache.toAgentSession`; widened synthetic session ID checks; guarded T3 `server-runtime.json` PID reuse and loopback origins; prevented terminal T3 runs from being overridden by stale pending requests; stopped fabricating `Date()` for missing timestamps; removed non-atomic Antigravity DB+WAL temp copies and live-WAL `immutable=1` reads; prevented `SessionCorrelationEngine` from collapsing sibling sessions via shared wrappers or misreading `-i` (`--image`) as `--interactive`; fixed `SessionTransitionDetector` false `.finished` alerts when disabling providers; keyed reconciler & transitions by `providerQualifiedId`; propagated discovery errors as `.unknown` instead of `.finished`.
+- **Parser & Performance Fixes**: Fixed `extractAntigravityModel` dotted model truncation (`gemini-2.5-pro`), `parseCodex` `turn_context` `sessionID` overwrite, `parseClaude` small-file double decode, `ProcessTree` empty `=` / unclosed quote / `"cursor"` substring / duplicate PID / unquoted `.app` spaces, single transition & quota evaluation via `store.onMonitoringEvent`, and skipped redundant `WidgetCenter` reloads when snapshots are unchanged.
+- **CI/CD Optimisation**: Narrowed `ci.yml` `push` to `main`, added PR `concurrency` cancellation, added ruleset-safe docs-only fast path while preserving required check `build-and-test`, removed duplicate `Dedicated regression tests` step (all 21 regression tests remain in `Portable tests`), gated artifact uploads to non-PR runs, added SwiftPM source caching, added `workflow_dispatch` runner choice (`macos-15`, `macos-26`, `macos-15-intel`), and removed broken `release: [published]` tag trigger from `pages.yml`.
+- **Documentation**: Aligned `docs/ARCHITECTURE.md`, `docs/PRODUCT.md`, `docs/INTERFACE_AND_STORAGE.md`, and `docs/RELEASING.md` with actual v2.3.0 architecture, 4 providers, 7 Settings tabs, 4 menu bar status modes, and resilient release workflow.
+
 ## [2.2.1] - 2026-12-29
 
 ### Fixed

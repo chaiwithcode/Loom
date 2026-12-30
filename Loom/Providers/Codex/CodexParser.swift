@@ -78,39 +78,41 @@ public struct CodexParser: Sendable {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
-        let lower = trimmed.lowercased()
-        if lower.contains("crashpad_handler") ||
-           lower.contains("framework.framework") ||
-           lower.contains("helpers/") {
-            return false
+        // 1. Identify either a genuine node/deno/bun codex entry script or direct codex executable
+        let remainder: String
+        if let nodeEntry = extractNodeOrDenoOrBunEntryScriptAndRemainder(trimmed) {
+            if isHelperExecutable(nodeEntry.script) {
+                return false
+            }
+            let scriptName = URL(fileURLWithPath: nodeEntry.script).lastPathComponent.lowercased()
+            let validScripts: Set<String> = [
+                "codex.js", "codex.mjs", "codex.cjs", "codex.ts", "codex", "codex-cli"
+            ]
+            guard validScripts.contains(scriptName) else {
+                return false
+            }
+            remainder = nodeEntry.remainder
+        } else {
+            guard let (executable, rem) = extractExecutableAndRemainder(trimmed) else {
+                return false
+            }
+            // Reject Chromium / Electron helper processes and non-user daemons by executable path only
+            if isHelperExecutable(executable) {
+                return false
+            }
+            // Validate that the executable is genuinely a codex binary
+            guard isValidCodexExecutable(executable) else {
+                return false
+            }
+            remainder = rem
         }
 
-        // 1. Match genuine node / deno / bun script execution
-        if matchesNodeOrDenoOrBunScript(trimmed) {
-            return true
-        }
-
-        // 2. Identify the command executable and its remainder arguments
-        guard let (executable, remainder) = extractExecutableAndRemainder(trimmed) else {
-            return false
-        }
-
-        // 3. Reject Chromium / Electron helper processes and non-user daemons by executable
-        if isHelperExecutable(executable) {
-            return false
-        }
-
-        // 4. Validate that the executable is genuinely a codex binary
-        guard isValidCodexExecutable(executable) else {
-            return false
-        }
-
-        // 5. Chromium helper flags check (defense in depth on top-level arguments)
+        // 2. Chromium helper flags check (defense in depth on command-role arguments)
         if hasChromiumHelperFlags(remainder: remainder) {
             return false
         }
 
-        // 6. Distinguish app-server infrastructure from genuine user coding sessions
+        // 3. Distinguish app-server / daemon / MCP infrastructure from genuine user coding sessions
         if isAppServerInfrastructure(remainder: remainder) {
             return false
         }
@@ -267,15 +269,22 @@ public struct CodexParser: Sendable {
     }
 
     private static func isAppServerInfrastructure(remainder: String) -> Bool {
-        commandRoleTokens(remainder).contains { token in
+        let infraSubcommands: Set<String> = [
+            "app-server", "exec-server", "daemon", "server", "mcp", "mcp-server"
+        ]
+        return commandRoleTokens(remainder).contains { token in
             let option = String(token.split(separator: "=", maxSplits: 1).first ?? "")
-            return token == "app-server" || token == "exec-server" ||
+            return infraSubcommands.contains(token.lowercased()) ||
                 option == "--code-mode-host" || option == "--managed-daemon"
         }
     }
 
     public static func commandInfrastructureTokens(_ command: String) -> [String] {
-        guard let (_, remainder) = extractExecutableAndRemainder(command) else {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let nodeEntry = extractNodeOrDenoOrBunEntryScriptAndRemainder(trimmed) {
+            return commandRoleTokens(nodeEntry.remainder)
+        }
+        guard let (_, remainder) = extractExecutableAndRemainder(trimmed) else {
             return []
         }
         return commandRoleTokens(remainder)
@@ -306,7 +315,7 @@ public struct CodexParser: Sendable {
                 let lower = token.lowercased()
                 let recognizedSubcommands: Set<String> = [
                     "resume", "exec", "sandbox", "app-server", "exec-server",
-                    "daemon", "server", "review", "apply", "mcp"
+                    "daemon", "server", "review", "apply", "mcp", "mcp-server"
                 ]
                 if recognizedSubcommands.contains(lower) {
                     roleTokens.append(token)
@@ -346,39 +355,83 @@ public struct CodexParser: Sendable {
         return tokens
     }
 
-    private static func matchesNodeOrDenoOrBunScript(_ command: String) -> Bool {
-        let trimmed = command.trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t"))
-        let parts = trimmed.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-        guard let first = parts.first else { return false }
+    private static func extractNodeOrDenoOrBunEntryScriptAndRemainder(_ command: String) -> (script: String, remainder: String)? {
+        let tokens = commandArgumentTokens(command)
+        guard let first = tokens.first else { return nil }
 
         let firstClean = first.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
         let firstBinary = URL(fileURLWithPath: firstClean).lastPathComponent.lowercased()
 
         guard firstBinary == "node" || firstBinary == "deno" || firstBinary == "bun" else {
-            return false
+            return nil
         }
 
-        // Search the remaining command for a codex script target
-        let scriptNames = ["codex.js", "codex", "codex-cli"]
-        for arg in parts.dropFirst() {
-            let argClean = arg.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            if argClean.hasPrefix("-") {
+        let valueOptions: Set<String> = [
+            "-r", "--require", "--loader", "-e", "--eval", "-p", "--print",
+            "--import", "--conditions", "--input-type", "-c", "--config"
+        ]
+
+        var index = 1
+        while index < tokens.count {
+            let token = tokens[index].trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if firstBinary != "node" && token == "run" && index == 1 {
+                index += 1
                 continue
             }
-            let argLower = argClean.lowercased()
-            let argName = URL(fileURLWithPath: argClean).lastPathComponent.lowercased()
-            if scriptNames.contains(argName) {
-                return true
+            if token == "--" {
+                index += 1
+                break
+            }
+            if token.hasPrefix("-") {
+                let option = String(token.split(separator: "=", maxSplits: 1).first ?? "")
+                if valueOptions.contains(option) && !token.contains("=") {
+                    index += 2
+                } else {
+                    index += 1
+                }
+                continue
+            }
+            // First non-option token is the entry script (or start of an unquoted path with spaces).
+            // Stop scanning at the first script boundary so later arguments (e.g. "node other.js codex.js")
+            // cannot spoof a codex entry script.
+            let scriptExtensions = [".js", ".mjs", ".cjs", ".ts"]
+            let validScriptNames: Set<String> = ["codex.js", "codex.mjs", "codex.cjs", "codex.ts", "codex", "codex-cli"]
+            let subcommandBoundaries: Set<String> = [
+                "resume", "exec", "sandbox", "app-server", "exec-server",
+                "daemon", "server", "review", "apply", "mcp", "mcp-server"
+            ]
+
+            var candidateTokens: [String] = [token]
+            var scanIndex = index
+            while true {
+                let candidatePath = candidateTokens.joined(separator: " ")
+                let candidateLower = candidatePath.lowercased()
+                let candidateName = URL(fileURLWithPath: candidatePath).lastPathComponent.lowercased()
+
+                if validScriptNames.contains(candidateName) || scriptExtensions.contains(where: { candidateLower.hasSuffix($0) }) {
+                    let remainder = tokens.dropFirst(scanIndex + 1).joined(separator: " ")
+                    return (script: candidatePath, remainder: remainder)
+                }
+
+                let nextIndex = scanIndex + 1
+                guard nextIndex < tokens.count else { break }
+                let nextToken = tokens[nextIndex].trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                if nextToken.hasPrefix("-") || nextToken.hasPrefix("/") || subcommandBoundaries.contains(nextToken.lowercased()) {
+                    break
+                }
+                // Only continue assembling an unquoted path when the token wasn't originally quoted.
+                if tokens[index].hasPrefix("\"") || tokens[index].hasPrefix("'") {
+                    break
+                }
+                candidateTokens.append(nextToken)
+                scanIndex = nextIndex
             }
 
-            // If an argument ends with a script extension (.js, .mjs, .cjs, .ts) and is not codex,
-            // then it is a different script being executed by node/deno/bun.
-            if argLower.hasSuffix(".js") || argLower.hasSuffix(".mjs") || argLower.hasSuffix(".cjs") || argLower.hasSuffix(".ts") {
-                return false
-            }
+            let remainder = tokens.dropFirst(index + 1).joined(separator: " ")
+            return (script: token, remainder: remainder)
         }
 
-        return false
+        return nil
     }
 
     /// Attempts to extract a workspace directory from command flags like `--working-dir`, `-C`, `--cwd`, `--cd`.

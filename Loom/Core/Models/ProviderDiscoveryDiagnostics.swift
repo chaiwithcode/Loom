@@ -15,6 +15,7 @@ public struct ProviderDiscoveryDiagnostics: Hashable, Equatable, Sendable {
     public let metadataStatus: MetadataStatus
     public let metadataError: String?
     public let discoveryDuration: TimeInterval?
+    public let lastDiscoveryAt: Date?
 
     public enum MetadataStatus: String, Hashable, Equatable, Sendable {
         case available
@@ -29,7 +30,8 @@ public struct ProviderDiscoveryDiagnostics: Hashable, Equatable, Sendable {
         workspacesResolved: Int = 0,
         metadataStatus: MetadataStatus = .available,
         metadataError: String? = nil,
-        discoveryDuration: TimeInterval? = nil
+        discoveryDuration: TimeInterval? = nil,
+        lastDiscoveryAt: Date? = nil
     ) {
         self.processesDetected = processesDetected
         self.logicalSessions = logicalSessions
@@ -37,11 +39,21 @@ public struct ProviderDiscoveryDiagnostics: Hashable, Equatable, Sendable {
         self.metadataStatus = metadataStatus
         self.metadataError = metadataError
         self.discoveryDuration = discoveryDuration
+        self.lastDiscoveryAt = lastDiscoveryAt
     }
 
     public var discoveryDurationMsFormatted: String? {
         guard let duration = discoveryDuration else { return nil }
         let ms = Int(round(duration * 1000.0))
         return "\(ms) ms"
+    }
+
+    public var workspaceResolutionFormatted: String {
+        Self.workspaceResolutionText(resolved: workspacesResolved, sessionCount: logicalSessions)
+    }
+
+    public static func workspaceResolutionText(resolved: Int, sessionCount: Int) -> String {
+        guard sessionCount > 0 else { return "0/0 resolved" }
+        return "\(resolved)/\(sessionCount) resolved"
     }
 }

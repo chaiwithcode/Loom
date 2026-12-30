@@ -29,8 +29,18 @@ public final class ClaudeProvider: AgentProvider, Sendable {
             diagnostics
         }
 
-        func reconcileSessions(newSessions: [AgentSession], now: Date, reason: String? = nil) async -> [AgentSession] {
-            await reconciler.reconcile(newSessions: newSessions, now: now, providerTerminationReason: reason)
+        func reconcileSessions(
+            newSessions: [AgentSession],
+            now: Date,
+            reason: String? = nil,
+            providerError: String? = nil
+        ) async -> [AgentSession] {
+            await reconciler.reconcile(
+                newSessions: newSessions,
+                now: now,
+                providerTerminationReason: reason,
+                providerError: providerError
+            )
         }
     }
     private let storage = DiagnosticsStorage()
@@ -57,7 +67,17 @@ public final class ClaudeProvider: AgentProvider, Sendable {
 
     public func discoverSessions() async throws -> [AgentSession] {
         let startTime = Date()
-        let (processes, processTree) = try await processDiscoverer.discoverProcesses()
+        let processes: [AgentProcess]
+        let processTree: ProcessTree
+        var discoveryError: String? = nil
+
+        do {
+            (processes, processTree) = try await processDiscoverer.discoverProcesses()
+        } catch {
+            discoveryError = error.localizedDescription
+            processes = []
+            processTree = ProcessTree(nodes: [])
+        }
 
         guard !processes.isEmpty else {
             let duration = Date().timeIntervalSince(startTime)
@@ -65,12 +85,17 @@ public final class ClaudeProvider: AgentProvider, Sendable {
                 processesDetected: 0,
                 logicalSessions: 0,
                 workspacesResolved: 0,
-                metadataStatus: .available,
-                metadataError: nil,
+                metadataStatus: discoveryError != nil ? .unavailable : .available,
+                metadataError: discoveryError,
                 discoveryDuration: duration
             )
             await storage.updateDiagnostics(diagnostics)
-            return await storage.reconcileSessions(newSessions: [], now: Date(), reason: "process exited")
+            return await storage.reconcileSessions(
+                newSessions: [],
+                now: Date(),
+                reason: "process exited",
+                providerError: discoveryError
+            )
         }
 
         var usedTranscriptPaths: Set<String> = []
@@ -121,12 +146,12 @@ public final class ClaudeProvider: AgentProvider, Sendable {
                     )
                 }
 
-                // (b) Authoritative open file descriptor via lsof
+                // (b) Authoritative open file descriptors via lsof (skip already-used FDs)
                 if matchedTranscript == nil {
-                    if let openTranscript = await transcriptInspector.findOpenTranscript(for: process.pid),
-                       !usedTranscriptPaths.contains(openTranscript.url.path) {
-                        usedTranscriptPaths.insert(openTranscript.url.path)
-                        matchedTranscript = openTranscript
+                    let openTranscripts = await transcriptInspector.findOpenTranscripts(for: process.pid)
+                    if let unusedOpen = openTranscripts.first(where: { !usedTranscriptPaths.contains($0.url.path) }) {
+                        usedTranscriptPaths.insert(unusedOpen.url.path)
+                        matchedTranscript = unusedOpen
                     }
                 }
 
@@ -181,7 +206,8 @@ public final class ClaudeProvider: AgentProvider, Sendable {
                 isStarting: isStarting,
                 isInteractive: tail?.isTurnComplete == true,
                 tail: tail,
-                hasTranscript: matchedTranscript != nil
+                hasTranscript: matchedTranscript != nil,
+                modifiedAt: matchedTranscript?.modifiedAt
             )
 
             // 4. Activity summary and evidence
@@ -245,7 +271,9 @@ public final class ClaudeProvider: AgentProvider, Sendable {
                 with: cliSnapshot.claudeStatuses,
                 providerID: .claude,
                 includeModelInSummary: false,
-                appendUnmatchedLiveCLI: false
+                appendUnmatchedLiveCLI: false,
+                processTable: cliSnapshot.processTable,
+                t3RootPIDs: cliSnapshot.t3Result.rootT3PIDs
             )
         }
 

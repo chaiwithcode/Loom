@@ -166,7 +166,9 @@ public final class DefaultSessionCorrelationEngine: SessionCorrelating, Sendable
         var unassigned = processes
         var clusters: [[AgentProcess]] = []
 
-        // Criterion 1: Group by explicit sessionIDToken
+        // Criterion 1: Group by explicit sessionIDToken.
+        // Only pull descendants of the token group into it (and never transitively collapse
+        // sibling sessions that merely share a wrapper/launcher ancestor).
         var byToken: [String: [AgentProcess]] = [:]
         var withoutToken: [AgentProcess] = []
 
@@ -178,26 +180,40 @@ public final class DefaultSessionCorrelationEngine: SessionCorrelating, Sendable
             }
         }
 
-        // For each token group in `byToken`, merge any related processes from `withoutToken`
-        // (children, descendants, or ancestors in process tree) into the token cluster.
+        // Precompute how many distinct discovered processes hang beneath each parent PID
+        // so shared wrappers/launchers are never collapsed across independent sibling sessions.
+        let allProcessPIDs = Set(processes.map(\.pid))
+        var childBranchesByParent: [pid_t: Set<pid_t>] = [:]
+        for p in processes {
+            if let ppid = p.parentPID, allProcessPIDs.contains(ppid) {
+                childBranchesByParent[ppid, default: []].insert(p.pid)
+            }
+        }
+
         var mergedByToken: [[AgentProcess]] = []
         var remainingWithoutToken = withoutToken
 
-        for (_, tokenGroup) in byToken {
+        let sortedTokenKeys = byToken.keys.sorted()
+        for key in sortedTokenKeys {
+            guard let tokenGroup = byToken[key] else { continue }
             var group = tokenGroup
             var addedMore = true
             while addedMore {
                 addedMore = false
                 let currentGroupPIDs = Set(group.map(\.pid))
+                let groupDescendantPIDs = Set(group.flatMap { processTree.descendants(of: $0.pid).map(\.pid) })
                 var unmerged: [AgentProcess] = []
 
                 for candidate in remainingWithoutToken {
-                    let isRelated = currentGroupPIDs.contains(candidate.parentPID ?? -1) ||
-                        group.contains { $0.parentPID == candidate.pid } ||
-                        group.contains { processTree.descendants(of: $0.pid).contains { $0.pid == candidate.pid } } ||
-                        group.contains { processTree.ancestors(of: $0.pid).contains { $0.pid == candidate.pid } }
+                    let isDescendant = currentGroupPIDs.contains(candidate.parentPID ?? -1)
+                        || groupDescendantPIDs.contains(candidate.pid)
 
-                    if isRelated {
+                    // Only absorb a direct parent if it has a single child branch in `processes`
+                    // (avoiding collapsing siblings through a shared wrapper/launcher).
+                    let isExclusiveDirectParent = group.contains { $0.parentPID == candidate.pid }
+                        && (childBranchesByParent[candidate.pid]?.count ?? 0) <= 1
+
+                    if isDescendant || isExclusiveDirectParent {
                         group.append(candidate)
                         addedMore = true
                     } else {
@@ -212,24 +228,54 @@ public final class DefaultSessionCorrelationEngine: SessionCorrelating, Sendable
         clusters.append(contentsOf: mergedByToken)
         unassigned = remainingWithoutToken
 
-        // Criterion 2: Process tree relationships (parent-child or ancestor/descendant relationship)
+        // Track parent PIDs that already own a token cluster so Criterion 2 never collapses
+        // a shared wrapper/launcher with its remaining sibling sessions.
+        let sharedParentsOfTokenClusters = Set(
+            mergedByToken.flatMap { group in
+                group.compactMap(\.parentPID)
+            }.filter { (childBranchesByParent[$0]?.count ?? 0) > 1 }
+        )
+
+        // Criterion 2: Process tree relationships (subtree ownership without collapsing
+        // sibling sessions through a shared wrapper/launcher ancestor).
         while !unassigned.isEmpty {
             let first = unassigned.removeFirst()
+            if sharedParentsOfTokenClusters.contains(first.pid) {
+                clusters.append([first])
+                continue
+            }
             var group = [first]
-            var remaining: [AgentProcess] = []
+            var remaining = unassigned
+            var addedMore = true
 
-            for candidate in unassigned {
+            while addedMore {
+                addedMore = false
                 let groupPIDs = Set(group.map(\.pid))
-                let isRelated = groupPIDs.contains(candidate.parentPID ?? -1) ||
-                    group.contains { $0.parentPID == candidate.pid } ||
-                    processTree.descendants(of: first.pid).contains { $0.pid == candidate.pid } ||
-                    processTree.ancestors(of: first.pid).contains { $0.pid == candidate.pid }
+                let groupDescendantPIDs = Set(group.flatMap { processTree.descendants(of: $0.pid).map(\.pid) })
+                var nextRemaining: [AgentProcess] = []
 
-                if isRelated {
-                    group.append(candidate)
-                } else {
-                    remaining.append(candidate)
+                for candidate in remaining {
+                    if sharedParentsOfTokenClusters.contains(candidate.pid) {
+                        nextRemaining.append(candidate)
+                        continue
+                    }
+
+                    let isDescendant = groupPIDs.contains(candidate.parentPID ?? -1)
+                        || groupDescendantPIDs.contains(candidate.pid)
+
+                    // Only absorb an ancestor if it does not parent multiple independent branches.
+                    let isExclusiveParent = group.contains { $0.parentPID == candidate.pid }
+                        && (childBranchesByParent[candidate.pid]?.count ?? 0) <= 1
+
+                    if isDescendant || isExclusiveParent {
+                        group.append(candidate)
+                        addedMore = true
+                    } else {
+                        nextRemaining.append(candidate)
+                    }
                 }
+
+                remaining = nextRemaining
             }
 
             clusters.append(group)
@@ -345,8 +391,8 @@ public final class DefaultSessionCorrelationEngine: SessionCorrelating, Sendable
         }
 
         // 5. Waiting check: when we have session evidence (session token, thread title, or interactive flag)
+        // Note: `-i` in Codex CLI is `--image`, NOT `--interactive`.
         let isInteractive = infrastructureTokens.contains("--interactive") ||
-            infrastructureTokens.contains("-i") ||
             infrastructureTokens.contains("--ask-for-approval")
         let hasSessionToken = cluster.sessionIDToken != nil && !cluster.sessionIDToken!.isEmpty
         let hasThreadTitle = threadTitle != nil && !threadTitle!.isEmpty

@@ -102,9 +102,16 @@ public final class T3CodeDetector: Sendable {
                 continue
             }
 
-            // CRITICAL: Stale PID Verification
+            // CRITICAL: Stale PID & PID reuse verification
             if let table = processTable {
-                guard let proc = table[runtime.pid], proc.pid == runtime.pid else {
+                guard let proc = table[runtime.pid],
+                      proc.pid == runtime.pid,
+                      Self.isT3Process(proc) else {
+                    continue
+                }
+                if let runtimeStart = Self.parseISO8601Date(runtime.startedAt),
+                   let procStart = proc.startedAt,
+                   abs(procStart.timeIntervalSince(runtimeStart)) > 5.0 {
                     continue
                 }
             } else {
@@ -121,8 +128,23 @@ public final class T3CodeDetector: Sendable {
 
     // MARK: - Loopback Environment Probe
 
+    public static func isLoopbackOriginURL(_ origin: String) -> URL? {
+        guard let url = URL(string: origin),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else {
+            return nil
+        }
+        let allowedHosts: Set<String> = ["127.0.0.1", "localhost", "::1", "[::1]"]
+        guard allowedHosts.contains(host) else {
+            return nil
+        }
+        return url
+    }
+
     public func probeEnvironment(origin: String) async -> Bool {
-        guard let url = URL(string: "\(origin)/.well-known/t3/environment") else { return false }
+        guard let baseURL = Self.isLoopbackOriginURL(origin) else { return false }
+        let url = baseURL.appendingPathComponent(".well-known/t3/environment")
         do {
             let (_, response) = try await urlSession.data(from: url)
             if let httpResponse = response as? HTTPURLResponse {
@@ -134,17 +156,26 @@ public final class T3CodeDetector: Sendable {
         return false
     }
 
+    private static let terminalRunStatuses: Set<String> = [
+        "completed", "failed", "cancelled", "canceled", "stopped", "errored", "aborted"
+    ]
+
     static func positiveRunState(
         runStatus: String?,
         pendingRequestsCount: Int = 0
     ) -> AgentRunState? {
+        let normalized = runStatus?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        // Terminal run statuses must never be overridden by stale pending requests.
+        if let normalized, terminalRunStatuses.contains(normalized) {
+            return nil
+        }
         if pendingRequestsCount > 0 {
             return .awaitingApproval
         }
-        guard let normalized = runStatus?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased(),
-              !normalized.isEmpty else {
+        guard let normalized, !normalized.isEmpty else {
             return nil
         }
         switch normalized {
@@ -201,8 +232,11 @@ public final class T3CodeDetector: Sendable {
     }
 
     private func queryActiveThreads() -> SQLiteReadResult {
-        let sqliteURL = baseDirectory.appendingPathComponent("userdata/statev2.sqlite")
-        guard FileManager.default.fileExists(atPath: sqliteURL.path) else {
+        let candidates = [
+            baseDirectory.appendingPathComponent("userdata/statev2.sqlite"),
+            baseDirectory.appendingPathComponent("dev/userdata/statev2.sqlite")
+        ]
+        guard let sqliteURL = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
             return .unavailable("SQLite state unavailable")
         }
 
@@ -235,7 +269,7 @@ public final class T3CodeDetector: Sendable {
             SELECT thread_id, status FROM orchestration_v2_projection_runs r1
             WHERE ordinal = (SELECT MAX(ordinal) FROM orchestration_v2_projection_runs r2 WHERE r2.thread_id = r1.thread_id)
         ) r ON t.thread_id = r.thread_id
-        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND p.deleted_at IS NULL
         ORDER BY t.updated_at DESC;
         """
 
@@ -297,22 +331,26 @@ public final class T3CodeDetector: Sendable {
 
     // MARK: - Child Process Deduplication Helper
 
+    private static func isT3Process(_ proc: MonitoredProcess) -> Bool {
+        let lowerName = proc.name.lowercased()
+        let lowerPath = proc.executablePath.lowercased()
+        return lowerName == "t3code"
+            || lowerName == "t3"
+            || lowerPath.contains("t3 code")
+            || lowerPath.contains("/t3code")
+    }
+
     public func collectT3AncestorPIDs(
         table: [pid_t: MonitoredProcess],
         serverPID: pid_t?
     ) -> Set<pid_t> {
-        var t3PIDs = Set<pid_t>()
-        if let sPID = serverPID, sPID > 1 {
+        var t3PIDs = findRunningT3AppPIDs(in: table)
+        if let sPID = serverPID, sPID > 1,
+           let proc = table[sPID],
+           Self.isT3Process(proc) {
             t3PIDs.insert(sPID)
-        }
-
-        for (pid, proc) in table {
-            let lowerName = proc.name.lowercased()
-            let lowerPath = proc.executablePath.lowercased()
-            if lowerName.contains("t3") || lowerName.contains("t3 code") ||
-               lowerPath.contains("t3 code") || lowerPath.contains("/t3code") {
-                t3PIDs.insert(pid)
-            }
+        } else if let sPID = serverPID, sPID > 1, table[sPID] == nil {
+            t3PIDs.insert(sPID)
         }
         return t3PIDs
     }
@@ -325,17 +363,21 @@ public final class T3CodeDetector: Sendable {
         public let rootT3PIDs: Set<pid_t>
         public let metadataStatus: ProviderDiscoveryDiagnostics.MetadataStatus
         public let metadataError: String?
+        /// Optional provider hint per normalized thread ID (e.g. "codex", "claude", "antigravity").
+        public let providerBySessionID: [String: String]
 
         public init(
             sessions: [AgentSessionStatus],
             rootT3PIDs: Set<pid_t>,
             metadataStatus: ProviderDiscoveryDiagnostics.MetadataStatus = .available,
-            metadataError: String? = nil
+            metadataError: String? = nil,
+            providerBySessionID: [String: String] = [:]
         ) {
             self.sessions = sessions
             self.rootT3PIDs = rootT3PIDs
             self.metadataStatus = metadataStatus
             self.metadataError = metadataError
+            self.providerBySessionID = providerBySessionID
         }
     }
 
@@ -348,12 +390,8 @@ public final class T3CodeDetector: Sendable {
 
     public func findRunningT3AppPIDs(in processTable: [pid_t: MonitoredProcess]) -> Set<pid_t> {
         var pids = Set<pid_t>()
-        for (pid, proc) in processTable {
-            let lowerName = proc.name.lowercased()
-            let lowerPath = proc.executablePath.lowercased()
-            if lowerName == "t3code" || lowerName == "t3" || lowerPath.contains("t3 code") || lowerPath.contains("/t3code") {
-                pids.insert(pid)
-            }
+        for (pid, proc) in processTable where Self.isT3Process(proc) {
+            pids.insert(pid)
         }
         return pids
     }
@@ -372,22 +410,27 @@ public final class T3CodeDetector: Sendable {
             return DetectionResult(sessions: [], rootT3PIDs: [])
         }
 
-        // 2. Try querying loopback /api/orchestration/shell if runtime origin is valid
+        // 2. Try querying loopback /api/orchestration/shell if runtime origin is valid loopback HTTP(S)
         var shellFailureReason: String?
         if let runtime = activeRuntime,
-           let origin = Self.nonEmpty(runtime.origin),
-           let shellURL = URL(string: origin)?.appendingPathComponent("api/orchestration/shell") {
-            switch await fetchOrchestrationSessions(from: shellURL) {
-            case .sessions(let shellSessions):
-                // Treat a successful response (including explicit empty threads: []) as authoritative
-                return DetectionResult(
-                    sessions: shellSessions,
-                    rootT3PIDs: rootPIDs,
-                    metadataStatus: .available,
-                    metadataError: nil
-                )
-            case .unavailable(let reason):
-                shellFailureReason = reason
+           let origin = Self.nonEmpty(runtime.origin) {
+            if let baseURL = Self.isLoopbackOriginURL(origin) {
+                let shellURL = baseURL.appendingPathComponent("api/orchestration/shell")
+                switch await fetchOrchestrationSessions(from: shellURL) {
+                case .sessions(let shellSessions, let providerMap):
+                    // Treat a successful response (including explicit empty threads: []) as authoritative
+                    return DetectionResult(
+                        sessions: shellSessions,
+                        rootT3PIDs: rootPIDs,
+                        metadataStatus: .available,
+                        metadataError: nil,
+                        providerBySessionID: providerMap
+                    )
+                case .unavailable(let reason):
+                    shellFailureReason = reason
+                }
+            } else {
+                shellFailureReason = "Rejected non-loopback shell origin"
             }
         }
 
@@ -395,8 +438,13 @@ public final class T3CodeDetector: Sendable {
         switch queryActiveThreads() {
         case .records(let sqliteThreads):
             var sessions: [AgentSessionStatus] = []
+            var providerMap: [String: String] = [:]
             for thread in sqliteThreads {
                 guard let activeState = thread.activeState else { continue }
+                let normalizedID = Self.normalizedThreadID(thread.threadID)
+                if let providerHint = Self.nonEmpty(thread.provider) {
+                    providerMap[normalizedID] = providerHint
+                }
                 let workspacePath = Self.nonEmpty(thread.workspaceRoot)
                 let projectName = Self.nonEmpty(thread.projectTitle)
                     ?? workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent }
@@ -404,7 +452,7 @@ public final class T3CodeDetector: Sendable {
                     ?? "T3Code Workspace"
                 sessions.append(
                     AgentSessionStatus(
-                        id: Self.normalizedThreadID(thread.threadID),
+                        id: normalizedID,
                         provider: .t3Code,
                         surface: .gui,
                         pid: nil,
@@ -415,15 +463,16 @@ public final class T3CodeDetector: Sendable {
                         modelName: nil,
                         state: activeState,
                         tokenUsage: nil,
-                        lastUpdated: thread.updatedAt ?? Date()
+                        lastUpdated: thread.updatedAt
                     )
                 )
             }
             return DetectionResult(
                 sessions: sessions,
                 rootT3PIDs: rootPIDs,
-                metadataStatus: .available,
-                metadataError: nil
+                metadataStatus: shellFailureReason != nil ? .partial : .available,
+                metadataError: shellFailureReason,
+                providerBySessionID: providerMap
             )
         case .unavailable(let sqliteReason):
             // 3. Live T3 roots exist but metadata sources failed/missing: preserve roots and report unavailable
@@ -443,7 +492,7 @@ public final class T3CodeDetector: Sendable {
     }
 
     private enum ShellFetchResult {
-        case sessions([AgentSessionStatus])
+        case sessions([AgentSessionStatus], providerBySessionID: [String: String])
         case unavailable(String)
     }
 
@@ -463,6 +512,8 @@ public final class T3CodeDetector: Sendable {
         let projectId: String?
         let title: String?
         let model: String?
+        let defaultProvider: String?
+        let provider: String?
         let status: String?
         let runStatus: String?
         let pendingRequestsCount: Int?
@@ -493,6 +544,7 @@ public final class T3CodeDetector: Sendable {
             )
 
             var results: [AgentSessionStatus] = []
+            var providerMap: [String: String] = [:]
 
             for thread in threads {
                 guard let rawID = Self.nonEmpty(thread.id) else { continue }
@@ -509,6 +561,11 @@ public final class T3CodeDetector: Sendable {
                     continue
                 }
 
+                let normalizedID = Self.normalizedThreadID(rawID)
+                if let providerHint = Self.nonEmpty(thread.defaultProvider) ?? Self.nonEmpty(thread.provider) {
+                    providerMap[normalizedID] = providerHint
+                }
+
                 let project = thread.projectId.flatMap { projectsByID[$0] }
                 let workspacePath = Self.nonEmpty(project?.workspaceRoot)
                 let projectName = workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent }
@@ -516,11 +573,11 @@ public final class T3CodeDetector: Sendable {
                     ?? Self.nonEmpty(thread.title)
                     ?? "T3Code Workspace"
 
-                let updatedDate = Self.parseISO8601Date(thread.updatedAt) ?? Date()
+                let updatedDate = Self.parseISO8601Date(thread.updatedAt)
 
                 results.append(
                     AgentSessionStatus(
-                        id: Self.normalizedThreadID(rawID),
+                        id: normalizedID,
                         provider: .t3Code,
                         surface: .gui,
                         pid: nil,
@@ -535,7 +592,7 @@ public final class T3CodeDetector: Sendable {
                     )
                 )
             }
-            return .sessions(results)
+            return .sessions(results, providerBySessionID: providerMap)
         } catch is DecodingError {
             return .unavailable("Shell payload malformed")
         } catch {

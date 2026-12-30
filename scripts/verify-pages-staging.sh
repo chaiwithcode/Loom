@@ -34,6 +34,12 @@ check "pages.yml YAML syntax" \
     "ruby -ryaml -e 'YAML.load_file(\"${WORKFLOW_FILE}\")' >/dev/null 2>&1"
 
 # 2. Structural invariants
+check "pages.yml triggers on workflow_dispatch and push to main without release trigger" \
+    "ruby -ryaml -e 'cfg = YAML.load_file(\"${WORKFLOW_FILE}\"); on = cfg[\"on\"] || cfg[true]; raise \"missing on\" unless on.is_a?(Hash); raise \"unexpected release trigger\" if on.key?(\"release\"); raise \"missing workflow_dispatch\" unless on.key?(\"workflow_dispatch\"); branches = on.dig(\"push\", \"branches\"); raise \"push branches must be [main]\" unless branches == [\"main\"]' >/dev/null 2>&1"
+
+check "pages.yml has no dead github.event.release.tag_name fallback" \
+    "! grep -q 'github.event.release.tag_name' \"${WORKFLOW_FILE}\""
+
 check "pages.yml isolates app release tag for appcast" \
     "grep -q 'RELEASE_TAG=' \"${WORKFLOW_FILE}\""
 

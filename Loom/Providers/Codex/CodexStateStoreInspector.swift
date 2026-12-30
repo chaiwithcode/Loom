@@ -202,12 +202,12 @@ public final class DefaultCodexStateStoreInspector: CodexStateStoreInspecting, S
 
     private static func openDatabase(at url: URL) -> OpaquePointer? {
         let baseURI = url.standardizedFileURL.absoluteString
-        let uriPath = baseURI.contains("?") ? "\(baseURI)&mode=ro&immutable=1" : "\(baseURI)?mode=ro&immutable=1"
+        let uriPath = baseURI.contains("?") ? "\(baseURI)&mode=ro" : "\(baseURI)?mode=ro"
         var db: OpaquePointer?
 
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI
         if sqlite3_open_v2(uriPath, &db, flags, nil) == SQLITE_OK, let validDB = db {
-            sqlite3_busy_timeout(validDB, 100)
+            sqlite3_busy_timeout(validDB, 250)
             return validDB
         }
 
@@ -219,7 +219,7 @@ public final class DefaultCodexStateStoreInspector: CodexStateStoreInspecting, S
         var fallbackDB: OpaquePointer?
         if sqlite3_open_v2(url.standardizedFileURL.path, &fallbackDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
            let validFallback = fallbackDB {
-            sqlite3_busy_timeout(validFallback, 100)
+            sqlite3_busy_timeout(validFallback, 250)
             return validFallback
         }
 

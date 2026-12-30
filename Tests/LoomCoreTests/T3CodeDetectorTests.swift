@@ -133,7 +133,7 @@ final class T3CodeDetectorTests: XCTestCase {
 
         let detector = T3CodeDetector(baseDirectory: temporaryDirectory)
         let table: [pid_t: MonitoredProcess] = [
-            myPID: MonitoredProcess(pid: myPID, ppid: getppid(), name: "test", executablePath: "/bin/test", cwd: "/tmp")
+            myPID: MonitoredProcess(pid: myPID, ppid: getppid(), name: "t3code", executablePath: "/Applications/T3 Code.app/Contents/MacOS/T3 Code", cwd: "/tmp")
         ]
         let runtime = detector.resolveServerRuntime(processTable: table)
         XCTAssertNotNil(runtime, "Valid running PID in table should be accepted")
@@ -243,8 +243,8 @@ final class T3CodeDetectorTests: XCTestCase {
         let result = await detector.detect(processTable: table)
         XCTAssertTrue(result.sessions.isEmpty, "History-only SQLite with shell 401 must return zero sessions without daemon/cwd fallback")
         XCTAssertEqual(result.rootT3PIDs, Set([serverPID, appPID]), "rootT3PIDs must stay preserved for child CLI discovery")
-        XCTAssertEqual(result.metadataStatus, .available)
-        XCTAssertNil(result.metadataError)
+        XCTAssertEqual(result.metadataStatus, .partial)
+        XCTAssertEqual(result.metadataError, "Shell HTTP 401")
     }
 
     func testMissingSourcesReturnZeroUnavailableAndPreserveRootPIDs() async throws {
@@ -334,14 +334,14 @@ final class T3CodeDetectorTests: XCTestCase {
         XCTAssertEqual(result.rootT3PIDs, Set([serverPID]))
 
         let byID = Dictionary(uniqueKeysWithValues: result.sessions.map { ($0.id, $0) })
-        XCTAssertEqual(byID.count, 5)
+        XCTAssertEqual(byID.count, 4)
         XCTAssertNil(byID["t3-t-superseded-complete"])
         XCTAssertNil(byID["t3-t-archived"])
+        XCTAssertNil(byID["t3-t-pending-completed"], "Terminal run status must not be overridden by stale pending requests")
 
         XCTAssertEqual(byID["t3-t-resumed"]?.state, .working)
         XCTAssertEqual(byID["t3-t-same-ws-waiting"]?.state, .awaitingApproval)
         XCTAssertEqual(byID["t3-t-pending-norun"]?.state, .awaitingApproval)
-        XCTAssertEqual(byID["t3-t-pending-completed"]?.state, .awaitingApproval)
         XCTAssertEqual(byID["t3-t-no-project"]?.state, .working)
         XCTAssertEqual(byID["t3-t-no-project"]?.projectName, "Standalone Title")
         XCTAssertNil(byID["t3-t-no-project"]?.workspacePath)
@@ -461,7 +461,8 @@ final class T3CodeDetectorTests: XCTestCase {
         let result = await detector.detect(processTable: table)
         XCTAssertEqual(result.sessions.count, 1)
         XCTAssertEqual(result.sessions.first?.id, "t3-sqlite-live")
-        XCTAssertEqual(result.metadataStatus, .available)
+        XCTAssertEqual(result.metadataStatus, .partial)
+        XCTAssertNotNil(result.metadataError)
         XCTAssertEqual(result.rootT3PIDs, Set([serverPID]))
     }
 
@@ -537,7 +538,12 @@ final class T3CodeDetectorTests: XCTestCase {
 
         let urlSession = makeMockURLSession(statusCode: 401, body: "Unauthorized", identifier: stubKey)
         let detector = T3CodeDetector(baseDirectory: temporaryDirectory, urlSession: urlSession)
-        let provider = T3CodeProvider(detector: detector)
+        let provider = T3CodeProvider(
+            detector: detector,
+            processTableProvider: {
+                [myPID: MonitoredProcess(pid: myPID, ppid: 1, name: "t3code", executablePath: "/usr/local/bin/t3code", cwd: "/tmp")]
+            }
+        )
 
         let sessions = try await provider.discoverSessions()
         XCTAssertEqual(sessions.count, 1)

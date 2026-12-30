@@ -75,9 +75,18 @@ public struct AntigravityParser: Sendable {
     }
 
 
-    public static func isActiveSession(status: String, notFullyIdle: Bool, killed: Bool) -> Bool {
+    public static func isActiveSession(
+        status: String,
+        notFullyIdle: Bool,
+        killed: Bool,
+        hasWaitingSteps: Bool = false
+    ) -> Bool {
         if killed { return false }
-        return status == "CASCADE_RUN_STATUS_RUNNING" || notFullyIdle
+        return status == "CASCADE_RUN_STATUS_RUNNING"
+            || status == "CASCADE_RUN_STATUS_WAITING"
+            || status == "CASCADE_RUN_STATUS_USER_INPUT_REQUIRED"
+            || hasWaitingSteps
+            || notFullyIdle
     }
 
     public static func mapState(status: String, notFullyIdle: Bool) -> AgentState {
@@ -267,25 +276,36 @@ public struct AntigravityParser: Sendable {
 
         let rawExecLower = rawExecutable.lowercased()
 
-        // 2. Antigravity Desktop App / Helper
+        // 2. Reject Electron / Chromium helper processes and crashpad handlers
+        if lower.contains("--type=renderer") ||
+           lower.contains("--type=gpu-process") ||
+           lower.contains("--type=utility") ||
+           lower.contains("--type=crashpad-handler") ||
+           lower.contains("--type=zygote") ||
+           rawExecLower.contains("helper.app/") ||
+           rawExecLower.contains("crashpad_handler") ||
+           execBasename.contains("helper") {
+            return false
+        }
+
+        // 3. Antigravity Desktop App main binary
         if rawExecLower.contains("/antigravity.app/contents/macos/antigravity") ||
-           rawExecLower.contains("/antigravity helper.app/") ||
-           rawExecLower.hasSuffix("antigravity helper") ||
            (execBasename == "antigravity" && rawExecLower.contains("antigravity.app")) {
             return true
         }
 
-        // 3. Language Server with Antigravity parameters
-        if (execBasename == "language_server" || execBasename.hasPrefix("language_server")) &&
-           (lower.contains("--subclient_type hub") ||
-            lower.contains("--override_ide_name antigravity") ||
-            lower.contains("--app_data_dir=antigravity") ||
-            lower.contains("antigravity")) {
-            return true
+        // 4. Language Server with explicit Antigravity hub/IDE flags only (not bare workspace path mentions)
+        if execBasename == "language_server" || execBasename.hasPrefix("language_server") {
+            return lower.contains("--subclient_type hub") ||
+                lower.contains("--subclient_type=hub") ||
+                lower.contains("--override_ide_name antigravity") ||
+                lower.contains("--override_ide_name=antigravity") ||
+                lower.contains("--app_data_dir=antigravity") ||
+                lower.contains("--app_data_dir antigravity")
         }
 
-        // 4. Antigravity CLI binary: executable basename must strictly be "agy"
-        if execBasename == "agy" {
+        // 5. Antigravity CLI binary: "agy" or "agy_*" (e.g. agy_acp_server.par)
+        if execBasename == "agy" || execBasename.hasPrefix("agy_") {
             return true
         }
 
@@ -294,12 +314,21 @@ public struct AntigravityParser: Sendable {
 
     private static func extractExecutable(from command: String) -> String {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
         if trimmed.hasPrefix("\"") || trimmed.hasPrefix("'") {
             let quote = trimmed.first!
             let withoutQuote = trimmed.dropFirst()
             if let closingIndex = withoutQuote.firstIndex(of: quote) {
                 return String(withoutQuote[..<closingIndex])
             }
+        }
+        // Handle unquoted macOS app bundle paths containing spaces (e.g. ".../Antigravity Helper.app/Contents/MacOS/Antigravity Helper --flag")
+        if let macOSRange = trimmed.range(of: "Contents/MacOS/", options: .backwards) {
+            let afterMacOS = trimmed[macOSRange.upperBound...]
+            if let flagRange = afterMacOS.range(of: " -") {
+                return String(trimmed[..<flagRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+            return trimmed
         }
         return trimmed.components(separatedBy: .whitespaces).first ?? ""
     }

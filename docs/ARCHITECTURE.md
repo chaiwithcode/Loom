@@ -6,257 +6,172 @@ Loom is architected as a lightweight, local-only macOS application built with Sw
 
 ```text
 +-----------------------------------------------------------------------------------+
-|                                UI & PRESENTATION LAYER                             |
-|  - AppKit: StatusItemController (Dynamic Menu Bar Modes), DockController          |
-|  - SwiftUI: MenuBarRootView (Liquid Glass Container, Segmented Navigation)         |
-|             SessionFilterBar, SessionRowView, SessionActionsView, UsageBarView    |
-|             DiagnosticsView, StorageView, SettingsView (NotificationsTab, etc.)    |
+|                                UI & PRESENTATION LAYER                            |
+|  - AppKit: StatusItemController (4 MenuBarStatusMode options), DockController     |
+|            NotificationDeepLinkResolver (Routes to popover or AppKit windows)     |
+|  - SwiftUI: MenuBarRootView (Liquid Glass Container, Segmented Navigation)        |
+|             SessionFilterBar, SessionRowView (waiting age), SessionActionsView    |
+|             DiagnosticsDisclosureView, UsageBarView, SettingsView (7 tabs)        |
 +-----------------------------------------------------------------------------------+
                                          ▲
-                                         │ State Observation
+                                         │ Single onMonitoringEvent Stream
 +-----------------------------------------------------------------------------------+
 |                                NOTIFICATION LAYER                                 |
 |  - Coordinator: NotificationCoordinator (UNUserNotificationCenter Delivery)       |
 |  - Policy: NotificationPolicy (Deduplication, Privacy Sanitization, Preferences)  |
-|  - Evaluators: QuotaThresholdEvaluator, SessionTransitionDetector                 |
+|  - Evaluators: QuotaThresholdEvaluator, SessionTransitionDetector (shared w/Store)|
 |  - Events: MonitoringEvent (Typed Quota & Transition Payloads)                    |
-|  - History: NotificationHistoryStore (Bounded Local Audit Log in App Group)       |
+|  - History: NotificationHistoryStore (Cap=50, Metadata-Only Persisted Audit Log)  |
 +-----------------------------------------------------------------------------------+
                                          ▲
-                                         │ Event Emission
+                                         │ Event Emission (non-demo only)
 +-----------------------------------------------------------------------------------+
 |                                    CORE LAYER                                     |
-|  - Store: SessionStore (Dual-Cadence Polling, State Management, Wake Sweep)       |
-|  - Discovery: ProcessTree, WorkspaceResolver, SessionCorrelationEngine           |
-|  - Lifecycle: SessionLifecycleReconciler (Transition Evidence, Stale Handling)    |
+|  - Store: SessionStore (Dual-Cadence Polling, Wake Sweep, Single Detector Owner)  |
+|  - Discovery: SharedProcessSnapshotCache (1.5s TTL + in-flight coalescing)        |
+|               ProcessTableSnapshot, ProcessTreeScanner (libproc + KERN_PROCARGS2) |
+|               ProcessTree, WorkspaceResolver, SessionCorrelationEngine            |
+|               SharedCLIDiscoveryCache, SessionLifecycleReconciler                 |
+|  - Models: AgentSession, AgentProcess, AgentUsage, ProviderAvailability,          |
+|            WorkspaceKey, ProviderDiscoveryDiagnostics                             |
 |  - Storage: StorageScanner (Non-blocking, Capped Local Directory Measurement)     |
-|  - Models: AgentSession, AgentProcess, AgentUsage, ProviderAvailability           |
-|  - Config: LoomSettings, SharedAppGroup (App Group Defaults Persistence)          |
+|  - Config: LoomSettings, SharedAppGroup (App Group Defaults & Widget Snapshot)    |
 +-----------------------------------------------------------------------------------+
                                          ▲
                                          │ Provider Protocols
 +-----------------------------------------------------------------------------------+
 |                                  PROVIDERS LAYER                                  |
-|  - CodexProvider (CLI Process Tree, Git Metadata, stdio App-Server IPC)           |
-|  - ClaudeProvider (CLI Process Tree, Transcript Discovery, Workspace Detection)   |
-|  - AntigravityProvider (Language Server Process, Local Session DB, Loopback HTTPS) |
+|  - T3CodeProvider (server-runtime.json + loopback HTTP + WAL-visible SQLite)      |
+|  - CodexProvider (CLI Process Tree, Git Metadata, stdio App-Server IPC, WAL DB)   |
+|  - ClaudeProvider (CLI Process Tree, libproc Open-FD Transcripts, Workspace Key)  |
+|  - AntigravityProvider (Language Server / agy*, WAL-visible SQLite, Loopback TLS) |
 |  - MockAgentProvider (Fixture Scenarios: mock, empty, failure)                    |
 +-----------------------------------------------------------------------------------+
 ```
 
 ### Module Boundaries
 
-- **`LoomCore` Target**: Encapsulates models, discovery engines, lifecycle reconciliation, storage scanning, notification evaluation core, and provider adapters. Has zero third-party package dependencies.
-- **`Loom` Executable Target**: Integrates the SwiftUI views, AppKit status item coordination, `UNUserNotificationCenter` desktop notification delivery, and official Sparkle 2 for signed local updates.
-- **`LoomWidgets` Extension Target**: Standalone WidgetKit extension reading shared cached snapshots from `SharedAppGroup` to render desktop and Notification Center widgets without launching the main application process.
+- **`LoomCore` Target**: Encapsulates models (including `WorkspaceKey`), discovery engines (`ProcessTableSnapshot`, `SharedProcessSnapshotCache`, `ProcessTreeScanner`), lifecycle reconciliation, storage scanning, notification evaluation core, and provider adapters. Has zero third-party package dependencies.
+- **`Loom` Executable Target**: Integrates the SwiftUI views, AppKit status item coordination, `UNUserNotificationCenter` desktop notification delivery, AppKit Settings/Deep-link windows, and official Sparkle 2 for signed local updates.
+- **`LoomWidget` Extension Target**: Standalone WidgetKit extension reading shared cached snapshots from `SharedAppGroup` to render desktop and Notification Center widgets without launching the main application process.
 
 ---
 
-## Data Flow & Dual-Cadence Polling Architecture
+## Data Flow & Shared Snapshot Polling Architecture
 
 ```text
                                 [ OS Process Table ]
                                          │
                    +---------------------+---------------------+
                    │                                           │
-         (Fast ~5–10s Liveness)                      (Slow ~30–120s Quota/IPC)
+         (Fast ~5s Liveness)                        (Slow ~30–300s Quota/IPC)
                    │                                           │
-         ProcessTree Inspection                      Provider Quota Fetcher
-         - PID hierarchy & liveness                  - Codex stdio JSON-RPC
-         - Parent / child correlation                - Antigravity Loopback HTTPS
-         - CWD & Git repository detection            - Claude status verification
+     SharedProcessSnapshotCache (1.5s TTL)          Provider Quota Fetcher
+     - libproc proc_listallpids + PROC_PIDTBSDINFO  - Codex stdio JSON-RPC
+     - PROC_PIDVNODEPATHINFO for candidate CWDs     - Antigravity Loopback HTTPS
+     - sysctl KERN_PROCARGS2 (candidates+ancestors) - Claude/T3 Code unsupported
+     - At most 1 /bin/ps fallback (LC_ALL=C)
                    │                                           │
                    ▼                                           ▼
-       WorkspaceResolver & Correlation                Usage Snapshot Parser
+  WorkspaceKey & SessionCorrelationEngine           Usage Snapshot Parser
+  - Provider-specific discovery & tree collapse                │
+  - T3 child attribution (no double counting)                  │
                    │                                           │
                    +---------------------+---------------------+
                                          │
                                          ▼
                            SessionLifecycleReconciler
-                   - Truthful State Transitions (Working/Waiting/Finished)
-                   - Wake-from-sleep reconciliation
-                   - Inactivity timeout guards (No false "Waiting")
+                   - Keyed by providerQualifiedId
+                   - Restart correlation guards (synthetic IDs & startedAt)
+                   - Provider errors preserve state (no false .finished)
                                          │
                                          ▼
                                    SessionStore
+                   - Single owner of SessionTransitionDetector &
+                     QuotaThresholdEvaluator (wired from NotificationCoordinator)
+                   - Widget snapshot skips reload when content is unchanged
                                          │
                    +---------------------+---------------------+
                    │                                           │
                    ▼                                           ▼
-          MonitoringEvent Stream                      SwiftUI View Models
-                   │                                  - MenuBarRootView
-       +-----------+-----------+                      - SessionFilterBar
-       │                       │                      - SessionRowView
-       ▼                       ▼                      - UsageBarView
-QuotaThresholdEvaluator  SessionTransitionDetector             │
- (15%, 5%, Resets)      (Waiting/Finished/Failed)              ▼
-       │                       │                      StatusItemController
-       +-----------+-----------+                      - Icon Only
-                   │                                  - Active Sessions Count
-                   ▼                                  - Lowest Quota %
-           NotificationPolicy
-         - Persistent Deduplication
-         - Path Concealment Masking
-                   │
-                   ▼
-         NotificationCoordinator
-       - UNUserNotificationCenter
-       - NotificationHistoryStore
+          store.onMonitoringEvent                      SwiftUI View Models
+          (non-demo fixtures only)                     - MenuBarRootView
+                   │                                   - SessionFilterBar
+                   ▼                                   - SessionRowView
+          NotificationCoordinator                      - UsageBarView
+          - NotificationPolicy                                 │
+          - UNUserNotificationCenter                           ▼
+          - NotificationDeepLinkResolver               StatusItemController
+          - NotificationHistoryStore (cap=50)          - iconOnly
+                                                       - activeSessionCount
+                                                       - needsAttentionCount
+                                                       - lowestQuota
 ```
 
 ### 1. Separate Polling Cadences
 
 Loom separates lightweight session monitoring from expensive usage/quota querying:
-- **Fast Liveness Sweep (~5–10s)**:
-  - Scans local running processes and child trees via low-overhead system calls.
-  - Verifies whether previously tracked PIDs are still alive.
-  - Fast-paths lifecycle state changes (`working` -> `finished` when processes terminate).
-  - Operates completely in-memory without launching heavy child processes or running disk-intensive queries.
-- **Slow Quota Polling (~30–120s, Configurable)**:
+- **Fast Liveness Sweep (~5s)**:
+  - Shares a single `ProcessTableSnapshot` per cycle via `SharedProcessSnapshotCache` (1.5s TTL + `inFlightTask` coalescing).
+  - Resolves candidate CWDs (`PROC_PIDVNODEPATHINFO`), candidate/ancestor command lines (`KERN_PROCARGS2`), and Claude open transcript FDs (`PROC_PIDLISTFDS` + `PROC_PIDFDVNODEPATHINFO`) directly via libproc—zero `/bin/ps` or `lsof` spawns in the default path.
+  - Falls back at most once to `/bin/ps -ax -o pid=,ppid=,lstart=,command=` with `LC_ALL=C` if libproc returns empty.
+- **Slow Quota Polling (~30–300s, Configurable)**:
   - Communicates with provider daemon interfaces (Codex `stdio` app-server, Antigravity loopback HTTPS endpoint).
   - Parses rate-limit windows, remaining percentages, and reset deadlines.
   - Keeps quota querying bounded, cancellable, and non-blocking to preserve main thread responsiveness.
 - **Wake Sweep**:
   - `SessionStore` listens for `NSWorkspace.didWakeNotification`.
-  - Upon system wake, Loom immediately schedules an out-of-band fast liveness sweep followed by a quota refresh to clear stale sleep state.
+  - Upon system wake, Loom immediately schedules an out-of-band refresh to clear stale sleep state.
 
 ---
 
 ## Notification Subsystem Architecture
 
-The notification layer is designed to be deterministic, false-positive resistant, and privacy-respecting:
-
-```text
-[ SessionStore ]
-       │ Emits MonitoringEvents
-       ▼
-+---------------------------------------------------------------------------------+
-| MonitoringEvent Core                                                            |
-|  - .quotaThresholdCrossed(provider:bucket:remainingPct:windowId:)               |
-|  - .quotaReplenished(provider:bucket:windowId:)                                 |
-|  - .sessionStateTransition(session:fromState:toState:evidence:)                 |
-+---------------------------------------------------------------------------------+
-       │
-       ▼
-+---------------------------------------------------------------------------------+
-| Evaluation Layer                                                                |
-|  - QuotaThresholdEvaluator:                                                     |
-|      Tracks remaining quota crossing below 15% and 5%. Verifies recovery to     |
-|      ~100% in a newly observed window before firing a replenishment alert.      |
-|  - SessionTransitionDetector:                                                   |
-|      Seeds initial discovered sessions on launch silently (no alert storm).     |
-|      Emits events only on verified transitions:                                 |
-|        * Working -> Waiting (requires explicit human input evidence)            |
-|        * Working -> Finished (clean exit)                                       |
-|        * Working -> Failed (abnormal exit / error code)                         |
-+---------------------------------------------------------------------------------+
-       │
-       ▼
-+---------------------------------------------------------------------------------+
-| NotificationPolicy                                                              |
-|  - Deduplication: Computes unique key: "<provider>:<bucket>:<windowId>:<rule>" |
-|  - Persistence: Checks and updates deduplication records in SharedAppGroup     |
-|  - Preferences: Evaluates user toggles (Master, 15%, 5%, Resets, Transitions)   |
-|  - Privacy Filter: Masks project paths when `hideProjectPaths` is active        |
-+---------------------------------------------------------------------------------+
-       │
-       ▼
-+---------------------------------------------------------------------------------+
-| Delivery & Audit                                                                |
-|  - NotificationCoordinator: Dispatches to UNUserNotificationCenter              |
-|  - Deep Linking: Routes user clicks directly to matching provider and session   |
-|  - NotificationHistoryStore: Appends to bounded local ring buffer in defaults    |
-+---------------------------------------------------------------------------------+
-```
+`LoomApp.init()` passes `NotificationCoordinator.shared.transitionDetector` and `quotaEvaluator` directly into `SessionStore`. `SessionStore` evaluates transitions and quota thresholds exactly once (guarded by `!fixture.isDemo`) and emits typed `MonitoringEvent` values through `store.onMonitoringEvent`. `NotificationCoordinator` no longer runs a duplicate `withObservationTracking` evaluation loop; its observer only checks the one-shot GitHub star reminder and stops once `hasSentGitHubStarNotification == true`.
 
 ### Truthful Event Evaluation Rules
 
 1. **Thresholds Represent Remaining Quota**: 15% and 5% alerts trigger when remaining quota falls below the threshold, not when 15% has been consumed.
 2. **Window Identity Guard**: Deduplication is scoped to the provider's active quota window. A new window ID resets the deduplication state, enabling threshold alerts for the next cycle.
-3. **No Countdown-Only Resets**: Quota replenishment is emitted *only* when a fresh observation confirms quota recovery to ~100% in a new window. Timers expiring without refreshed telemetry do not trigger alerts.
+3. **No Countdown-Only Resets**: Quota replenishment is emitted *only* when a fresh observation confirms quota recovery to ~95%+ across a known reset boundary in a new window.
 4. **No Initial Launch Alert Storm**: When Loom launches or wakes, existing running sessions seed the detector baseline without dispatching notifications.
-5. **Inactivity Does Not Mean Waiting**: Inactivity timeouts never trigger a "Needs Input" notification. Waiting notifications require verifiable provider evidence (e.g., waiting on user confirmation or prompt input).
-6. **Provider Failure Isolation**: If a provider fails to respond or crashes, active sessions do not generate `Finished` alerts; they are transitioned to `Unknown` or marked with provider error diagnostics.
+5. **Inactivity Does Not Mean Waiting**: Inactivity timeouts never trigger a "Needs Input" notification. Waiting notifications require verifiable provider evidence.
+6. **Provider Failure & Disable Isolation**: If a provider fails discovery or is cancelled, active sessions do not generate `Finished` alerts. Disabling a provider calls `transitionDetector.removeProvider(_:)` so no false `Finished` notification fires.
+7. **Deep Linking**: `NotificationDeepLinkResolver` routes clicked notifications to the popover or appropriate AppKit windows (`Settings`, etc.).
 
 ---
 
 ## Liquid Glass UI & AppKit Status Bar Hierarchy
 
-Loom adopts Apple's Liquid Glass visual language for macOS 26+ while providing high-craft material fallbacks on macOS 14/15:
+Loom adopts Apple's Liquid Glass visual language for macOS 26+ while providing material fallbacks on macOS 14/15:
 
-```text
-MenuBarRootView (SwiftUI)
-│
-├── LoomGlassStyles
-│   ├── macOS 26+: .glassEffect() / GlassEffectContainer
-│   └── macOS 14/15: .background(.ultraThinMaterial)
-│
-├── HeaderBarView
-│   ├── Monochrome Loom Glyph & Title
-│   ├── Activity & Attention Badges ("2 Active · 1 Needs Attention")
-│   ├── Refresh Button (Native Glass Button)
-│   ├── Settings Button (Native Glass Button)
-│   └── Privacy Quick Toggle (hideProjectPaths)
-│
-├── NavigationBarView
-│   └── NSSegmentedControl Bridge: [ Sessions | Usage | Storage ]
-│
-├── ContentContainerView
-│   ├── SessionsView
-│   │   ├── SessionFilterBar (Search Field + Filter Chips: All, Attention, Working, Recent)
-│   │   ├── PrioritySectionView (Needs Attention: Waiting, Failed)
-│   │   ├── ActiveSectionView (Working, Starting)
-│   │   ├── IdleSectionView (Idle, Unknown)
-│   │   └── CollapsibleSectionView (Recent Finished Sessions)
-│   │       └── SessionRowView
-│   │           ├── Repository Identity & Lifecycle Capsule
-│   │           ├── Host App & Elapsed Time
-│   │           ├── Expandable Process Tree & Diagnostics
-│   │           └── SessionActionsView (Focus IDE, Copy PID, Copy Path, Finder Reveal)
-│   │
-│   ├── UsageView
-│   │   ├── Provider Quota Windows & Pacing Velocity
-│   │   ├── Granular Model Limits
-│   │   └── UsageBarView with Truthful Missing/Stale Badges
-│   │
-│   └── StorageView
-│       ├── Local Disk Footprint Proportions
-│       └── Directory Detail Breakdown & Finder Navigation
-│
-├── ProviderSelectorView (Glanceable Codex, Claude, Antigravity Status)
-└── FooterView (Freshness Timestamp, App Version, Global Health)
-```
-
-### StatusItemController (AppKit Bridge)
-
-Loom is an `LSUIElement` application. The status bar item is managed by `StatusItemController`:
-- **`iconOnly` Mode**: Displays the canonical monochrome template glyph.
-- **`activeSessions` Mode**: Attaches a compact, secondary-styled integer label (e.g. `Loom 3`).
-- **`lowestQuota` Mode**: Displays the glyph and the lowest verified remaining quota percentage (e.g. `Loom 14%`). Automatically highlights in amber/red when crossing notification thresholds.
-- **Notch Safety**: Keeps status bar string lengths strictly bounded to prevent menu bar truncation on notched MacBook displays.
+- **`MenuBarRootView`**: Segmented navigation (`Sessions`, `Usage`, `Storage`), provider pills (`All` + per-provider), `SessionFilterBar`, and `DiagnosticsDisclosureView` (accessible in both single-provider and collapsed `"All"` mode).
+- **`SessionRowView`**: Shows waiting age (`Waiting <1m` / `Waiting 5m` / etc.) derived from `ProviderSnapshot.waitingObservedSince`, expandable process tree, and privacy-safe discovery evidence allowlist (`LoomSettings.safeDiscoveryEvidence`).
+- **`StatusItemController` (AppKit Bridge)**: Supports all 4 `MenuBarStatusMode` cases (`iconOnly`, `activeSessionCount`, `needsAttentionCount`, `lowestQuota`).
 
 ---
 
 ## Provider Registration & Lifecycle Contracts
 
-In standard launch mode (`DemoFixture.standard`), Loom registers all three production providers:
-1. **`CodexProvider`**: Inspects local CLI processes, resolves Git repository metadata, and interfaces with the local Codex app-server via `stdio`.
-2. **`ClaudeProvider`**: Discovers running `claude` CLI processes, inspects transcript files, resolves active project directories, and truthfully marks quota monitoring as unsupported.
-3. **`AntigravityProvider`**: Detects running language-server processes, reads local session SQLite databases in read-only mode (`?immutable=1&mode=ro`), and connects to local loopback HTTPS endpoints with ephemeral tokens.
+In standard launch mode (`DemoFixture.standard`), Loom registers all four production providers:
+1. **`T3CodeProvider`**: Reads `server-runtime.json` (verifying T3 executable and `startedAt` against PID reuse), probes loopback HTTP(S) origins only (`127.0.0.1`, `localhost`, `::1`), falls back to WAL-visible read-only `statev2.sqlite` (prod & `dev/userdata`), enforces provider compatibility when matching T3-orchestrated child CLIs, and excludes home directory paths via `WorkspaceKey`.
+2. **`CodexProvider`**: Inspects local CLI processes via `SharedProcessSnapshotCache`, filters node/deno/bun wrappers and infrastructure subcommands (`app-server`, `exec-server`, `daemon`, `server`, `mcp`, `mcp-server`), opens `state_*.sqlite` directly with `mode=ro` and busy timeout (no `immutable=1` on live WAL DBs), resolves Git metadata, and fetches usage via stdio app-server IPC.
+3. **`ClaudeProvider`**: Discovers running `claude` CLI processes, inspects open transcript FDs via libproc (`PROC_PIDLISTFDS` + `PROC_PIDFDVNODEPATHINFO`), enforces strict `.claude`/`claude-code` transcript path matching and `startedAt` correlation, and marks quota monitoring as unsupported.
+4. **`AntigravityProvider`**: Uses a single process snapshot for liveness & discovery, excludes T3-orchestrated child PIDs, isolates multi-session DB records (no shared `runningProcesses.first?.pid`), queries `conversation_summaries.db` directly read-only with WAL visibility and `PRAGMA table_info` schema probing (never performing non-atomic DB+WAL temp copies), matches `agy` and `agy_*` (e.g. `agy_acp_server.par`), rejects Electron helpers & unrelated `language_server` binaries, and connects to loopback HTTPS endpoints with ephemeral tokens.
 
 ### Health vs Session Lifecycle Separation
 
-- **Provider Availability** (`ProviderAvailability`): Indicates tool installation, daemon liveness, and metadata availability (`.available`, `.degraded`, `.unavailable`, `.error`).
-- **Session Lifecycle** (`AgentState`): Normalized project execution state (`.starting`, `.working`, `.waiting`, `.idle`, `.finished`, `.failed`, `.unknown`).
-
-Optional metadata failures (such as SQLite WAL locks or transient timeouts) degrade provider health without terminating active sessions or claiming they have finished.
+- **Provider Availability** (`ProviderAvailability`): `.available`, `.degraded`, `.unavailable`, `.error`, `.unknown`. `metadataStatus == .unavailable` surfaces warnings in `ProviderSnapshot.hasWarning` and widget health.
+- **Session Lifecycle** (`AgentState`): `.starting`, `.working`, `.waiting`, `.idle`, `.finished`, `.failed`, `.unknown`.
 
 ---
 
 ## Local-Only Security & Privacy Invariants
 
 - **Read-Only Process Inspection**: Loom never executes `kill`, `SIGTERM`, or interactive shell commands against monitored agents.
-- **No Cloud Synchronization**: All monitoring, quota tracking, storage analysis, and notification evaluation occurs entirely on the local Mac.
-- **Path Concealment (`hideProjectPaths`)**: When enabled, masks absolute filesystem paths in the UI, tooltips, logs, and notification payloads while preserving Finder actions.
-- **Ephemeral Token Handling**: Loopback communication tokens for Antigravity are kept in memory and never written to disk or logged.
-- **Sanitized Diagnostics**: Provider diagnostics record counts, resolution ratios, and error categories without leaking source code, file contents, environment variables, or private auth keys.
+- **No Temp DB+WAL Copies**: Live SQLite stores are opened directly read-only (`mode=ro`) with busy timeout so WAL writes stay visible without copying user databases.
+- **Loopback Origin Validation**: T3 Code HTTP calls strictly require `http`/`https` schemes targeting `127.0.0.1`, `localhost`, or `::1`.
+- **No Cloud Synchronization**: All monitoring, quota tracking, storage analysis, and notification evaluation occurs locally.
+- **Path Concealment (`hideProjectPaths`)**: Masks filesystem paths in UI, tooltips, logs, copied metadata, and notifications. Discovery evidence retains only allowlisted non-path lifecycle entries (`Surface:`, `State:`, `Model:`, `Tokens:`, `Orchestrated child CLIs:`).
+- **Ephemeral Token Handling**: Loopback communication tokens for Antigravity remain in memory only.
+- **Metadata-Only Notification History**: `NotificationHistoryStore` persists event metadata only (capped at 50 records), never notification copy, paths, or transcripts.

@@ -14,7 +14,7 @@ if [[ -f "${ROOT_DIR}/.release.local" ]]; then
     source "${ROOT_DIR}/.release.local"
 fi
 
-VERSION="${1:-${VERSION:-2.2.1}}"
+VERSION="${1:-${VERSION:-2.3.0}}"
 SKIP_NOTARIZATION="${SKIP_NOTARIZATION:-0}"
 for arg in "$@"; do
     if [[ "${arg}" == "--skip-notarization" ]]; then
@@ -33,6 +33,12 @@ APPCAST_FILE="${DIST_DIR}/appcast.xml"
 
 if [[ -e "${CANONICAL_ZIP}" ]]; then
     echo "ERROR: Canonical ZIP already exists: ${CANONICAL_ZIP}" >&2
+    echo "Refusing to replace an immutable versioned artifact." >&2
+    exit 1
+fi
+
+if [[ -e "${CANONICAL_DMG}" ]]; then
+    echo "ERROR: Canonical DMG already exists: ${CANONICAL_DMG}" >&2
     echo "Refusing to replace an immutable versioned artifact." >&2
     exit 1
 fi
@@ -128,6 +134,7 @@ echo "==> Step 5: Creating canonical release artifact: ${CANONICAL_ZIP}..."
 TMP_FINAL_ZIP="$(mktemp "${DIST_DIR}/.Loom-${VERSION}-macOS-$$.tmp.zip")"
 ditto -c -k --keepParent "${APP_BUNDLE}" "${TMP_FINAL_ZIP}"
 mv -f "${TMP_FINAL_ZIP}" "${CANONICAL_ZIP}"
+chmod 0644 "${CANONICAL_ZIP}"
 
 ZIP_SHA=$(shasum -a 256 "${CANONICAL_ZIP}" | awk '{print $1}')
 echo "${ZIP_SHA}  Loom-${VERSION}-macOS.zip" > "${CANONICAL_SHA}"
